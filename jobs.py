@@ -1,14 +1,18 @@
 """Generation jobs owned by one running MCP server process."""
 import asyncio
+import contextlib
 import copy
 import uuid
 
 
 class GenerationJobs:
-    def __init__(self, run_item):
+    def __init__(self, run_item, session=None):
+        """session(inputs) is an async context held for a whole job, e.g. to reserve the GPU once."""
         self.run_item = run_item
+        self._session = session or (lambda inputs: contextlib.nullcontext())
         self._tasks = {}
         self._jobs = {}
+        self._starting = None  # job whose session is being entered
         self._lock = asyncio.Lock()
 
     def submit(self, jobs, export_dir=None, export_format="PNG", timeout_per_image=None):
@@ -50,11 +54,13 @@ class GenerationJobs:
         if job_id not in self._jobs:
             raise ValueError(f"Unknown job ID: {job_id}")
         report = self._jobs[job_id]
-        if report["status"] in ("completed", "completed_with_errors", "cancelled", "interrupted"):
+        if report["status"] in ("completed", "completed_with_errors", "cancelled", "interrupted", "failed"):
             return copy.deepcopy(report)
         if report["status"] == "queued":
             report["status"] = "cancelled"
             report["cancel_requested"] = True
+            if self._starting == job_id:   # stop waiting for the GPU
+                self._tasks[job_id].cancel()
             return copy.deepcopy(report)
         if report["status"] != "cancelling":
             report["cancel_requested"] = True
@@ -68,27 +74,38 @@ class GenerationJobs:
                 if report["cancel_requested"]:
                     report["status"] = "cancelled"
                     return
-                report["status"] = "running"
-                for index, item in enumerate(inputs):
+                self._starting = job_id
+                async with self._session(inputs):
+                    self._starting = None
+                    report["status"] = "running"
+                    for index, item in enumerate(inputs):
+                        if report["cancel_requested"]:
+                            break
+                        report["current_index"] = index
+                        try:
+                            result = await self.run_item(item, index, export_dir, export_format, timeout_per_image)
+                        except Exception as e:
+                            result = {"status": "failed", "error": str(e), "file": None}
+                        result["index"] = index
+                        report["results"].append(result)
+                        report["finished"] += 1
                     if report["cancel_requested"]:
-                        break
-                    report["current_index"] = index
-                    try:
-                        result = await self.run_item(item, index, export_dir, export_format, timeout_per_image)
-                    except Exception as e:
-                        result = {"status": "failed", "error": str(e), "file": None}
-                    result["index"] = index
-                    report["results"].append(result)
-                    report["finished"] += 1
-                if report["cancel_requested"]:
-                    report["status"] = "cancelled"
-                elif any(r.get("status") == "failed" for r in report["results"]):
-                    report["status"] = "completed_with_errors"
-                else:
-                    report["status"] = "completed"
+                        report["status"] = "cancelled"
+                    elif any(r.get("status") == "failed" for r in report["results"]):
+                        report["status"] = "completed_with_errors"
+                    else:
+                        report["status"] = "completed"
         except asyncio.CancelledError:
+            if report["status"] == "cancelled":   # by cancel(), before anything was generated
+                return
             report["status"] = "interrupted"
             raise
+        except Exception as e:   # the session could not start, so nothing was generated
+            if report["status"] == "queued":
+                report["status"] = "failed"
+            report["error"] = str(e)
         finally:
             report["current_index"] = None
+            if self._starting == job_id:
+                self._starting = None
             self._tasks.pop(job_id, None)

@@ -4,6 +4,7 @@ Registers all tools: canvas management, AI generation, editing, layers, history.
 """
 
 import asyncio
+import contextlib
 import io
 import json
 import logging
@@ -27,7 +28,7 @@ def TextContent(text="", **kwargs):
 from config import (
     COMFYUI_URL, DEFAULT_WIDTH, DEFAULT_HEIGHT, WEBSOCKET_TIMEOUT,
     MODEL_UPSCALE_FACE, MODEL_UPSCALE_ANIME, MODEL_UPSCALE_GENERAL,
-    COMFYUI_AUTO_KILL, VRAM_PRESSURE_THRESHOLD_MB,
+    COMFYUI_AUTO_KILL, VRAM_PRESSURE_THRESHOLD_MB, LLM_HANDOFF,
 )
 from comfy_client import ComfyUIClient
 from canvas import Canvas, BLEND_MODES
@@ -36,6 +37,7 @@ from editing import (register_editing_tools, model_profiles, build_generation_wo
                      build_edit_workflow, prepare_image, png_bytes)
 from prompt_rules import get_prompt_guidance, prepare_prompts, unwrap_prompt, with_prompt_rules
 from project import load_project, save_project
+from gpu_handoff import GpuHandoff, NEED_MB
 from jobs import GenerationJobs
 
 # ----------------------------------------------------------------------- #
@@ -58,11 +60,12 @@ Prompt authoring: follow the master-prompt rules in each tool's description. get
 
 ComfyUI starts automatically when a dependent tool is called, including get_editing_capabilities and get_comfyui_status. Call the requested tool directly; do not ask the user to start ComfyUI or open its browser UI. ComfyUI being stopped between operations is expected with idle shutdown enabled. If automatic startup actually fails, report the returned error.
 
-GPU batching rule: this host's single 32GB GPU may be shared with the LLM backend docker (Ollama-compatible API on :11434 - its container name is machine-local and kept out of the repo; identify it via `docker ps`) and Open WebUI (:3000). Check actual contention before proposing container changes. If the GPU is available, run the requested edit directly.
-- Single generation with sufficient free GPU memory: run it directly. Krea 2 Turbo defaults to 8 steps (er_sde/simple, CFG off).
-- For batches that need GPU memory currently occupied by the LLM container: first hand the complete input list to submit_generation_job on an independently running host MCP server, or to a detached host runner. Verify that the worker's process will remain running when the LLM connection ends. Sequential awaited edit_image calls are not a detached batch.
-- Only then ask the user for explicit approval to run `docker stop` on that LLM container (and optionally `open-webui`) so ComfyUI gets the full GPU. Stop only after approval and verified background ownership of the complete batch.
-- Warning: that container serves the LLM itself, so stopping it ends this session. That is acceptable only because the batch keeps running on the host; say so to the user and remind them to `docker start` the LLM (and optionally `open-webui`) afterwards.
+GPU sharing: this host has one 32GB GPU, which a local LLM container (OpenAI-compatible API on :11434) may already fill.
+- When LLM_HANDOFF=1, generation, editing, outpaint, upscale and semantic selection tools manage this automatically: if ComfyUI needs the memory, the tool waits for the LLM to finish its current replies, stops that container, runs the work, closes ComfyUI, restarts the same container and waits until it answers. The result notes how long the LLM was paused. Never run docker stop or docker start for this yourself, and do not ask the user for permission each time.
+- Call the needed tool directly and wait for it. A pause adds a few minutes, so put several images in one batch_generate call instead of many generate_image calls; one pause then covers them all.
+- If your client limits tool calls to a few minutes (Cline and Open WebUI use about 5), use submit_generation_job for batches and long H3 work. Then tell the user the LLM will be unavailable until the job ends, and end your reply immediately: the job waits for a quiet LLM before pausing it, so polling get_job_status delays the start. Check the status when the user returns.
+- If a tool reports that the LLM is busy with another request, nothing was generated. Try again later rather than stopping the container.
+- When LLM_HANDOFF is off, the tools never touch the container. Stopping it then needs the user's explicit approval, because it may be serving this conversation.
 - `searxng` is CPU-only; never stop it for GPU speed.
 Full procedure: MEMORY.md, section "GPU Contention & Batching Rule"."""
 
@@ -95,6 +98,13 @@ _HTTP_HOST = os.getenv("MCP_HTTP_HOST", "127.0.0.1")
 app = FastMCP("mcp-photoshop-server", instructions=GPU_BATCH_RULE, host=_HTTP_HOST, transport_security=_TRANSPORT_SECURITY)
 comfy = ComfyUIClient(COMFYUI_URL)
 sessions = SessionManager()
+handoff = GpuHandoff(comfy)  # pauses the local LLM only while enabled (see __main__)
+
+
+def _jobs_need_mb(jobs):
+    """Free GPU memory needed by the most demanding model in a job list."""
+    models = [job.get("model", "krea2") for job in jobs if isinstance(job, dict)] if isinstance(jobs, list) else []
+    return max((NEED_MB.get(model, 0) for model in models), default=0)
 
 
 async def free_or_kill_based_on_pressure(comfy_client: ComfyUIClient) -> None:
@@ -321,6 +331,7 @@ async def get_prompt_guidance_tool(model: Literal["krea2", "qwen21", "anima", "m
 
 @app.tool("generate_image")
 @with_prompt_rules("generation", ("krea2", "qwen21", "anima", "minimax_h3"))
+@handoff.tool(lambda args: NEED_MB.get(args["model"], 0))
 async def generate_image(prompt: str, model: Literal["krea2", "qwen21", "anima", "minimax_h3"] = "krea2", width: int = 1024, height: int = 1024,
                          steps: Optional[int] = None, cfg: Optional[float] = None, seed: Optional[int] = None, negative_prompt: str = "",
                          session_id: str = "default", timeout: Optional[int] = None):
@@ -880,6 +891,7 @@ async def clear_vram_tool():
 
 @app.tool("outpaint")
 @with_prompt_rules("outpaint", ("qwen21",))
+@handoff.tool(NEED_MB["qwen21"])
 async def outpaint_tool(prompt: str, direction: str = "right", amount: int = 256,
                         steps: Optional[int] = None, seed: Optional[int] = None,
                         session_id: str = "default", backend: Literal["qwen21"] = "qwen21", timeout: Optional[int] = None):
@@ -1034,6 +1046,7 @@ async def curves_tool(red: str = "", green: str = "", blue: str = "", session_id
 # ---- Upscale ----
 
 @app.tool("upscale")
+@handoff.tool(NEED_MB["upscale"])
 async def upscale_tool(factor: int = 2, model: str = "anime", session_id: str = "default"):
     """Upscale by factor (1-4), preserving layer alignment. Automatically starts ComfyUI; no manual startup is required.
 
@@ -1179,6 +1192,7 @@ DEFAULT_BATCH_DIR = Path(os.path.dirname(os.path.abspath(__file__))) / "batch_ou
 
 @app.tool("batch_generate")
 @with_prompt_rules("generation", ("krea2", "qwen21", "anima", "minimax_h3"))
+@handoff.tool(lambda args: _jobs_need_mb(args["jobs"]))
 async def batch_generate_tool(jobs: list[dict], export_dir: Optional[str] = None,
                               export_format: str = "PNG", timeout: Optional[int] = None):
     """Batch text-to-image generation: queue a whole job list on ComfyUI in one pass, await completion, and export all results.
@@ -1313,7 +1327,15 @@ async def _generate_job_item(item: dict, index: int, export_dir: Optional[str], 
     return payload["results"][0]
 
 
-generation_jobs = GenerationJobs(_generate_job_item)
+@contextlib.asynccontextmanager
+async def _job_gpu_session(inputs):
+    """One LLM pause covers the whole background job, after the LLM has finished its reply."""
+    async with handoff.scope(_jobs_need_mb(inputs), background=True):
+        await handoff.ensure()
+        yield
+
+
+generation_jobs = GenerationJobs(_generate_job_item, _job_gpu_session)
 
 
 @app.tool("submit_generation_job")
@@ -1390,9 +1412,11 @@ async def cancel_job(job_id: str):
 #  Main
 # ======================================================================= #
 
-register_editing_tools(app, comfy, sessions, run_workflow)
+register_editing_tools(app, comfy, sessions, run_workflow, handoff.tool)
 
 if __name__ == "__main__":
+    # Enabled here only: importing this module (tests, scripts) must never stop a container.
+    handoff.enabled = LLM_HANDOFF
     # Make app logging visible: in streamable-HTTP mode (run_openwebui.bat)
     # output lands in mcp_http.log; in stdio mode logs go to stderr, which
     # Cline's MCP transport safely ignores (protocol uses stdin/stdout).

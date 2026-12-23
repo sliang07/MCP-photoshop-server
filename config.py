@@ -85,3 +85,12 @@ MASTER_PROMPT_DIR = resolve_master_prompt_dir()
 # threshold, otherwise just call free_memory(). Default 8192 MB (8 GB) for a
 # 32 GB GPU shared with vLLM. Set via VRAM_PRESSURE_THRESHOLD_MB env var.
 VRAM_PRESSURE_THRESHOLD_MB = int(os.getenv("VRAM_PRESSURE_THRESHOLD_MB", "8192"))
+
+# GPU handoff (gpu_handoff.py): pause the GPU container serving the local LLM while a
+# generation tool runs, then restart it before the tool returns. Off unless LLM_HANDOFF=1.
+LLM_HANDOFF = os.getenv("LLM_HANDOFF", "0") == "1"
+LLM_HANDOFF_PORT = int(os.getenv("LLM_HANDOFF_PORT", "11434"))  # host port the LLM container publishes
+LLM_HANDOFF_BUSY_WAIT = int(os.getenv("LLM_HANDOFF_BUSY_WAIT", "120"))  # seconds to wait for other LLM requests
+LLM_HANDOFF_LOCK_WAIT = int(os.getenv("LLM_HANDOFF_LOCK_WAIT", "1800"))  # seconds to wait for another MCP session
+LLM_HANDOFF_READY_TIMEOUT = int(os.getenv("LLM_HANDOFF_READY_TIMEOUT", "420"))  # seconds for the LLM to load again
+LLM_HANDOFF_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".handoff")  # lock, state, watchdog log

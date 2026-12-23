@@ -12,6 +12,7 @@ from mcp.types import ImageContent, TextContent
 
 from config import (MODEL_ANIMA, MODEL_ANIMA_TEXT_ENCODER, MODEL_ANIMA_VAE,
                     MODEL_KREA2, MODEL_KREA2_TEXT_ENCODER, MODEL_KREA2_VAE)
+from gpu_handoff import NEED_MB
 from prompt_rules import unwrap_prompt, with_prompt_rules
 
 
@@ -347,7 +348,8 @@ def build_semantic_select_workflow(ckpt, image, point=None, box=None, prompt=Non
     return graph
 
 
-def register_editing_tools(app, comfy, sessions, run_workflow):
+def register_editing_tools(app, comfy, sessions, run_workflow, gpu_tool=lambda need: lambda function: function):
+    """gpu_tool(need_mb) wraps tools that run models on the GPU (see gpu_handoff.py)."""
     @app.tool("preview_canvas")
     async def preview_canvas(max_size: int = 1024, session_id: str = "default"):
         """See the current canvas as an MCP image. Use before editing and to inspect results."""
@@ -398,13 +400,14 @@ def register_editing_tools(app, comfy, sessions, run_workflow):
                       "outpaint supports qwen21 reference conditioning; original pixels are restored after generation. Style/identity guidance uses edit_image reference_paths.",
                       "batch_generate queues a whole job list, awaits completion, then exports. submit_generation_job returns an ID and exports between images; use get_job_status/list_jobs for progress and cancel_job to stop after the current image.",
                       "Background jobs survive HTTP client disconnect only while the same MCP server process runs. Server restart or closing stdio loses workers/status; exported files remain.",
-                      "The GPU may be shared with the host LLM container (Ollama-compatible API on :11434). Never stop that LLM container without explicit approval.",
+                      "The GPU may be shared with the host LLM container (OpenAI-compatible API on :11434). With LLM_HANDOFF=1, tools that need its memory pause and restart it automatically; never stop or start that container yourself without explicit approval.",
                       "Full GPU batching procedure: MEMORY.md, section 'GPU Contention & Batching Rule'."],
         }
         return [TextContent(type="text", text=json.dumps(report, indent=2))]
 
     @app.tool("edit_image")
     @with_prompt_rules("editing", ("qwen21", "minimax_h3"))
+    @gpu_tool(lambda args: NEED_MB.get(args["backend"], 0))
     async def edit_image(prompt: str, backend: Literal["qwen21", "minimax_h3"] = "qwen21", reference_paths: list[str] | None = None,
                          mask_path: str | None = None, region: list[int] | None = None,
                          feather: int = 0, steps: int | None = None, seed: int | None = None,
@@ -619,6 +622,7 @@ def register_editing_tools(app, comfy, sessions, run_workflow):
         return [TextContent(type="text", text=json.dumps(report)), preview_content(mask)]
 
     @app.tool("semantic_select")
+    @gpu_tool(NEED_MB["sam3"])
     async def semantic_select(prompt: str | None = None, point: list[int] | None = None, box: list[int] | None = None,
                               threshold: float = 0.5, refine: int = 2, timeout: int | None = None,
                               session_id: str = "default"):

@@ -159,14 +159,26 @@ For reusable AI masks: create a selection, call `export_mask(path="selection.png
 - `get_comfyui_status` — Check ComfyUI connection (starts it by default; `start_if_needed=False` for a passive check)
 - `clear_vram` — Free GPU memory
 
-> **GPU batching rule:** the host GPU is shared with the LLM backend docker (Ollama-compatible API on :11434; container name kept out of the repo) and Open WebUI. Check contention before proposing changes. `submit_generation_job` retains the complete input list in the MCP server and exports between images, but its server process must remain running independently of the LLM connection. If that lifetime is uncertain, use a detached host runner. `batch_generate` waits for the whole batch before exporting and does not detach. Stopping the LLM container ends the LLM session and still requires explicit user approval after background ownership is established. `searxng` is CPU-only and never needs stopping. Full procedure: `MEMORY.md` → "GPU Contention & Batching Rule".
+### GPU handoff with a local LLM
+
+A local LLM container usually fills the GPU, which makes generation very slow. With `LLM_HANDOFF=1`, the generation, editing, outpaint, upscale and semantic selection tools handle this themselves:
+
+1. The LLM client waits for the tool result, so its LLM is idle. The server waits until no other client has used the LLM for 6 seconds, then stops the GPU container publishing `LLM_HANDOFF_PORT`.
+2. ComfyUI runs with the whole GPU. One `batch_generate` call or background job uses a single pause for all its images.
+3. The server closes ComfyUI, restarts the same container and waits until it answers. Only then does the tool return.
+
+Nothing is stopped when enough GPU memory is free, when a request is invalid, or while the LLM is answering someone else. A detached watchdog restarts the LLM if this server crashes or its client closes. Its log is `.handoff/watchdog.log`.
+
+Set the client's tool timeout to cover generation plus the LLM restart. In Qwen Code that is `mcpServers.<name>.timeout`, in milliseconds. Clients with short limits (Cline and Open WebUI use about 5 minutes) should use `submit_generation_job` and end the reply; the job starts once the LLM has been quiet for 20 seconds. A background job stops if its MCP server process closes.
+
+With `LLM_HANDOFF=0`, the server never touches the container, and an LLM must ask before stopping it. `searxng` is CPU-only and never needs stopping.
 
 ## Installation
 
 ### Prerequisites
 - **Python 3.10+**
 - **ComfyUI** installed (auto-start supported — the server automatically launches ComfyUI when needed via `COMFYUI_PYTHON` + `COMFYUI_MAIN` env vars. You can also start ComfyUI manually on port 8188 if preferred.)
-- **⚠️ VRAM Warning:** Running ComfyUI without auto-kill causes major OOM on shared GPUs (e.g., 32GB GPU with vLLM). Set `COMFYUI_AUTO_KILL=1` (recommended) with `COMFYUI_IDLE_TIMEOUT=5` to kill ComfyUI 5 seconds after each task, preventing resource exhaustion and Cline freezes.
+- **⚠️ VRAM Warning:** Running ComfyUI without auto-kill causes major OOM on shared GPUs (e.g., 32GB GPU with vLLM). Set `COMFYUI_AUTO_KILL=1` (recommended) so ComfyUI closes when idle. If a local LLM container shares the GPU, also set `LLM_HANDOFF=1` (see [GPU handoff](#gpu-handoff-with-a-local-llm)).
 - Required models installed in ComfyUI:
 
   **Krea 2 Turbo (generation):**
@@ -220,7 +232,7 @@ Add to your MCP client configuration (e.g., Claude Desktop `claude_desktop_confi
         "COMFYUI_PYTHON": "<path-to-comfyui>/python_embeded/python.exe",
         "COMFYUI_MAIN": "<path-to-comfyui>/ComfyUI/main.py",
         "COMFYUI_AUTO_KILL": "1",
-        "COMFYUI_IDLE_TIMEOUT": "5",
+        "COMFYUI_IDLE_TIMEOUT": "120",
         "VRAM_PRESSURE_THRESHOLD_MB": "8192"
       }
     }
@@ -274,7 +286,12 @@ See [`.env_example`](.env_example) for a complete reference. Key variables:
 | `COMFYUI_MAIN` | *(required for auto-start)* | Path to ComfyUI's `main.py` |
 | `COMFYUI_ARGS` | `--windows-standalone-build` | Extra startup arguments |
 | `COMFYUI_AUTO_KILL` | code default `0`; `1` recommended | Kill after generation (`0`=VRAM pressure mode, `1`=idle timeout mode) |
-| `COMFYUI_IDLE_TIMEOUT` | code default `60`; `5` recommended | Seconds of inactivity before auto-kill (when AUTO_KILL=1); 5 s prevents Cline freezes |
+| `COMFYUI_IDLE_TIMEOUT` | code default `60`; `120` recommended | Seconds of inactivity before auto-kill (when AUTO_KILL=1). Short values force a cold start for almost every image |
+| `LLM_HANDOFF` | `0` | `1` pauses the local LLM container while a generation tool needs its GPU memory |
+| `LLM_HANDOFF_PORT` | `11434` | Host port that identifies the LLM container |
+| `LLM_HANDOFF_BUSY_WAIT` | `120` | Seconds to wait for other LLM requests before giving up (background jobs wait up to 30 minutes) |
+| `LLM_HANDOFF_LOCK_WAIT` | `1800` | Seconds to wait for another MCP session that is generating |
+| `LLM_HANDOFF_READY_TIMEOUT` | `420` | Seconds to wait for the restarted LLM to answer |
 | `COMFYUI_START_TIMEOUT` | `180` | Seconds to wait for ComfyUI to start |
 | `VRAM_PRESSURE_THRESHOLD_MB` | `8192` | Kill ComfyUI if free VRAM drops below this (MB) |
 | `WEBSOCKET_TIMEOUT` | `600` | Seconds to wait for workflow completion |
@@ -294,11 +311,12 @@ mcp-photoshop-server/
 ├── session.py          # Per-session document management
 ├── project.py          # Atomic layered-project save/load (versioned ZIP, JSON and PNG)
 ├── jobs.py             # Process-owned background generation, progress and graceful cancellation
+├── gpu_handoff.py      # Pauses the local LLM container during generation; includes the restart watchdog
 ├── requirements.txt    # Python dependencies
 ├── masters/            # Fallback master folder: blank example templates of the five expected files (the active directory comes from MASTER_PROMPT_DIR in .env)
 ├── run_openwebui.bat   # Streamable-HTTP launcher for Open WebUI (sets MCP_TRANSPORT=streamable-http)
 ├── MEMORY.md           # Project memory bank
-├── tests/              # Regression suite (207 tests)
+├── tests/              # Regression suite (234 tests)
 ├── .env_example        # Environment variable template
 ├── .gitignore          # Git ignore rules
 └── README.md

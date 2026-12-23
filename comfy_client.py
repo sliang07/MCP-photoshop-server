@@ -59,6 +59,7 @@ class ComfyUIClient:
         self._idle_kill_task = None
         self._idle_generation = 0
         self._active_operations = 0
+        self.before_start = None  # async hook run before ComfyUI is needed (gpu_handoff.py)
 
     async def close(self):
         self._cancel_idle_kill()
@@ -406,6 +407,8 @@ class ComfyUIClient:
         and adopts a running ComfyUI started elsewhere (e.g. a previous MCP server
         session) so the idle kill can manage it. Raises RuntimeError if a foreign
         non-ComfyUI listener remains on the port."""
+        if self.before_start is not None:
+            await self.before_start()
         if self._idle_kill_task is not None:
             await asyncio.shield(self._idle_kill_task)
         if await self.is_running():

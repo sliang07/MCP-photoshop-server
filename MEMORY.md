@@ -1,6 +1,6 @@
 # Memory Bank — MCP Photoshop Server
 
-> Last updated: 2026-10-18
+> Last updated: 2026-12-23
 > Current generation/editing behavior: `generate_image` defaults to Krea 2 Turbo (`krea2`, 8 steps, `er_sde`/simple, CFG 1.0 distilled) — generation only. `edit_image` defaults to Qwen Image 2.1 (`qwen21`, user-requested 30 steps, CFG 3, Euler/simple); `outpaint` accepts `qwen21` only. `qwen` and `qwen2511` are retired; the FLUX.2 Dev (`flux2`) backend is removed. Earlier FLUX.2/Klein sampling values below are historical.
 > Location: project root of this repository (mcp-photoshop-server)
 
@@ -380,7 +380,7 @@
 | `COMFYUI_START_CMD` | *(optional)* | Path to ComfyUI start .bat (alternative to COMFYUI_PYTHON + COMFYUI_MAIN) |
 | `COMFYUI_ARGS` | `--windows-standalone-build` | Launch args |
 | `COMFYUI_AUTO_KILL` | code default `0`; `1` recommended | Kill after generation (0=use free_memory, 1=idle timeout) |
-| `COMFYUI_IDLE_TIMEOUT` | code default `60`; `5` recommended | Seconds of inactivity before auto-killing (when AUTO_KILL=1) — 5s recommended to prevent Cline freezes |
+| `COMFYUI_IDLE_TIMEOUT` | code default `60`; `120` recommended | Seconds of inactivity before auto-killing (when AUTO_KILL=1). The GPU handoff closes ComfyUI itself before the LLM returns |
 | `COMFYUI_START_TIMEOUT` | `180` | Seconds to wait for ComfyUI startup |
 | `WEBSOCKET_TIMEOUT` | `600` | Seconds to wait for workflow completion (10 min) |
 | `VRAM_PRESSURE_THRESHOLD_MB` | `8192` | Kill ComfyUI if free VRAM below this (MB) |
@@ -482,7 +482,7 @@ python server.py
         "COMFYUI_PYTHON": "<path-to-comfyui>/python_embeded/python.exe",
         "COMFYUI_MAIN": "<path-to-comfyui>/ComfyUI/main.py",
         "COMFYUI_AUTO_KILL": "1",
-        "COMFYUI_IDLE_TIMEOUT": "5",
+        "COMFYUI_IDLE_TIMEOUT": "120",
         "VRAM_PRESSURE_THRESHOLD_MB": "8192"
       }
     }
@@ -543,27 +543,33 @@ python server.py
 
 | Container | Port | Uses GPU? | Action before a generation batch |
 |-----------|------|-----------|----------------------------------|
-| LLM container | `:11434` | Yes — the LLM backend | **Ask the user for explicit approval, then `docker stop` that container** |
-| `open-webui` | `:3000` | No (frontend for the LLM) | Optional stop; only useful if the LLM container stops too |
+| LLM container | `:11434` | Yes — the LLM backend | Nothing: the tools pause and restart it (`LLM_HANDOFF=1`) |
+| `open-webui` | `:3000` | No (frontend for the LLM) | Leave running |
 | `searxng` | `:8080` | No (CPU-only) | Never stop it for GPU speed |
 
-**Procedure (any LLM client):**
-1. Single generation with sufficient GPU memory: run it directly. Krea 2 Turbo defaults to 8 steps; the FLUX.2 50-step and four-step Klein recipes are retired.
-2. Multiple generations or any long job (e.g. `qwen21` edits, full batches):
-   a. Plan the complete job list with the user first.
-   b. Hand the complete input list to `submit_generation_job` on an independently running host MCP server, or to a detached host runner. Verify that its process survives loss of the LLM connection; sequential awaited tool calls do not establish background ownership.
-   c. Export each result as it completes (`submit_generation_job` does this automatically). Its job/status state is process-local; server restart or closing a stdio process loses it. Existing `batch_generate` waits for the whole batch before exporting.
-   d. **Ask the user for explicit approval** to run `docker stop` on the LLM container (plus `open-webui` if desired). Stop only after approval, and only once the batch is fully backgrounded.
-   e. The batch then runs on the full GPU; results accumulate in ComfyUI's output dir / exported files.
-3. Afterwards, tell the user to `docker start` the LLM container (and `open-webui`) to restore the LLM.
+**Automatic handoff (2026-12-23, replaces the ask-before-every-stop rule).** The user approved automatic pausing for this machine. `gpu_handoff.py` does it when `LLM_HANDOFF=1`:
+1. Trigger: `ComfyUIClient.start_comfyui()` runs inside a tool wrapped by `handoff.tool(...)`, a GPU container publishes `LLM_HANDOFF_PORT`, and free VRAM is below `NEED_MB` for the model. Status and capability checks never pause the LLM.
+2. The container is stopped only after its log shows no running request for 6 s (it logs every 5 s). If it stays busy, the tool returns an error and generates nothing.
+3. On exit (success, error, timeout or cancellation) ComfyUI is closed, its memory is released, the same container is started, and the tool returns once it answers. The LLM sizes its cache from free memory, so the order matters.
+4. `.handoff/handoff.lock` is an OS file lock shared by all MCP processes; `.handoff/state.json` names the paused container. If the owner process dies, the lock is released and the detached watchdog restarts the LLM. It is launched through a short-lived parent so that killing the client's process tree does not reach it.
+5. Batches: use one `batch_generate` call or one `submit_generation_job`, so one pause covers all images. Background jobs wait for 20 quiet seconds, so the LLM can finish its reply first.
+6. Only `python server.py` enables the handoff. Importing the module (tests, scripts) never stops a container.
 
-**Self-kill warning.** The LLM container serves the LLM that is driving the MCP calls. Stopping it terminates the session — that is exactly what the rule anticipates, and it is only acceptable because step 2b guarantees the batch continues on the host. Never stop that container mid-conversation with work that still depends on the LLM.
+With `LLM_HANDOFF=0` the old rule applies: ask the user before stopping the LLM container, and restart it afterwards.
 
 **Lifetime note.** HTTP client disconnection does not stop a submitted worker while its MCP server remains running. A client-managed stdio server may close with its client; do not assume it can outlive that client. No job persistence or automatic resume across server restart is implemented.
 
 ---
 
 ## 12. Changelog
+
+### 2026-12-23 — Automatic GPU handoff between the local LLM and ComfyUI
+- New `gpu_handoff.py`: generation tools pause the GPU container on `LLM_HANDOFF_PORT`, run ComfyUI on the whole GPU, close it, restart the same container and return once it answers. A detached watchdog restarts the LLM if the MCP process dies. Off by default (`LLM_HANDOFF=1` in `.env`). Rules and design: section 11.
+- `docker stop` keeps running after a tool is cancelled, and the LLM still answers `/health` while it shuts down. `_finish()` therefore waits for the pending stop before restarting, and the watchdog waits when the state file has no `stopped` mark. Without this, the LLM could stay off.
+- `jobs.py`: one LLM pause covers a whole background job; new `failed` status when the GPU could not be reserved; cancelling a job that still waits for the GPU leaves the LLM running.
+- `GPU_BATCH_RULE`, the capability note and section 11 replace the old ask-before-every-stop rule. `COMFYUI_IDLE_TIMEOUT` recommendation 5 → 120 s, because the handoff now closes ComfyUI.
+- The LLM logs its activity every 5 s, so the idle check needs 6 quiet seconds. In a live test, checking only the latest log line would have cut off another client's new request.
+- Tests 207 → 234 (`tests/test_gpu_handoff.py`), all green.
 
 ### 2026-10-18 — Krea 2 Turbo (krea2) replaces FLUX.2 Dev as default generation model
 - `config.py`: `MODEL_FLUX2` → `MODEL_KREA2` (`krea2_turbo_fp8_scaled.safetensors`), `MODEL_KREA2_TEXT_ENCODER` (`qwen3vl_4b_fp8_scaled.safetensors`; CLIP type `krea2`, native in ComfyUI 0.41.0), `MODEL_KREA2_VAE` (`qwen_image_vae.safetensors`, shared with ANIMA). Fallback weight names (nvfp4/int8_convrot/bf16 variants) accepted by discovery.

@@ -36,3 +36,6 @@ batch_output/
 
 # Test artifacts
 unittest_run.txt
+
+# Lock, state and log of the LLM/ComfyUI GPU handoff
+.handoff/

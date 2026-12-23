@@ -41,7 +41,7 @@ Projects are versioned JSON plus lossless PNGs in a ZIP archive, not PSD files. 
 | Model | Generate / batch | Edit / masked edit / references | Outpaint | Default steps / guidance | Sampler | Scheduler |
 |---|---|---|---|---|---|---|
 | `krea2` (Krea 2 Turbo FP8, 12B DiT) | Yes | No | No | 8 / 1.0 (CFG-distilled, CFG off) | `er_sde` | Simple |
-| `qwen21` (Qwen Image 2.1; custom preset) | Yes; detail, typography, alpha | Yes | Yes | 30 / 3 | Euler | Simple |
+| `qwen21` (Qwen Image 2.1; custom preset) | Yes; detail, typography, alpha | Yes | Yes | Generation 40 / 1; editing and outpaint 30 / 3 | Euler | Simple |
 | `anima` (installed Aesthetic v1.1) | Yes; anime/illustration | No | No | 30 / 4 | `er_sde` | Simple |
 | `minimax_h3` (FL2VA generation / REF2VA editing, INT8) | Yes; experimental stills | Yes; RGB | No | 20 / BasicGuider | `res_multistep` | Simple |
 
@@ -55,11 +55,13 @@ MCP working dimensions use `max_side` and nearest-32 rounding; standalone ComfyU
 
 [Eight ready-to-open workflows](workflows/README.md) include H3 text-to-image, one-reference edits, two-reference composition, Krea 2 and Qwen generation, Qwen instruction editing, Anima generation, and general 4x upscaling. Each has UI and API JSON versions. UI copies are installed under ComfyUI's **MCP Image Presets** folder. Save in-memory MCP work and reconnect the server to load the new H3 tool options.
 
-These are the active MCP presets for the installed models. Qwen generation, editing and outpainting all use the requested **30 steps / CFG 3** preset. This is a user preference, not the official Qwen 2.1 recommendation: ComfyUI's current 2.1 templates use **25 steps / CFG 1 / Euler / Simple**. Older Qwen base and Lightning/Flash recipes do not define the 2.1 defaults; no Lightning LoRA or AuraFlow shift is applied.
+These are the active MCP presets for the installed models. Qwen generation uses **40 steps / CFG 1**; editing and outpainting use **30 steps / CFG 3**. Both come from blind side-by-side tests on this machine (December 2026, ten image pairs each): CFG 1 won most text, graphics and illustration prompts, while CFG 3 won five edits (four ties, one loss) and both street photos with people. Pass `steps=30, cfg=3` to generate with the old preset, which is also needed for `negative_prompt`: at CFG 1 Qwen ignores it, so the MCP drops it and reports that. ComfyUI's current 2.1 templates use **25 steps / CFG 1 / Euler / Simple**. Older Qwen base and Lightning/Flash recipes do not define the 2.1 defaults; no Lightning LoRA or AuraFlow shift is applied.
 
 All generation paths use a full denoising schedule (`denoise=1.0` on KSampler). Text-to-image defaults to 1024x1024; Anima also suits approximately 1MP portrait/landscape sizes such as 896x1152 and 1152x896. Anima Aesthetic's documented tuning range is 30–50 steps/CFG 4–5; the preset uses the lower end. Anima Turbo and Qwen Lightning/Flash are not active backends.
 
 Krea 2 Turbo uses `krea2_turbo_fp8_scaled.safetensors` (12B DiT, FP8), `qwen3vl_4b_fp8_scaled.safetensors` with CLIP type `krea2`, and `qwen_image_vae.safetensors`. The preset is 8 steps, `er_sde`/simple, denoise 1.0, with CFG distilled off (`cfg` 1.0); raising `cfg` runs true classifier-free guidance and rarely helps. Negative prompts are unused and disclosed when supplied; express desired constraints positively. Krea 2 is generation-only — instruction edits, reference conditioning and outpainting use Qwen 2.1. FP8 scales weights; it does not change the eight-step recipe.
+
+**Krea 2 style references:** `generate_image(style_reference_paths=[...], style_strength=1.0)` copies the look of one to three images (medium, line, color, texture) onto the prompt's subject. `batch_generate` and `submit_generation_job` accept the same two fields per job. Describe only the subject and scene, and pick images without lettering, because text in them comes back as gibberish. `style_strength` 1.0 stays closest to the reference; 0.7 gives bolder, crisper lines. It uses the `krea2_style_reference` LoRA (a style LoRA, not a step-cutting one) at the usual 8 steps/CFG 1 with Euler/simple, as in ComfyUI's template. An image takes about 15 seconds instead of 6 on an RTX 5090. It does not keep a person or object from the reference; use `edit_image` with `reference_paths` for that. Without the LoRA the call returns an error and `get_editing_capabilities` lists what is missing; ordinary Krea 2 generation still works.
 
 Model selection is per call; batch jobs can each choose a different model. Omit `steps`/`cfg` to use the selected model's defaults; explicit values are preserved. `get_editing_capabilities` reports readiness separately for generation, editing and outpainting, including missing files/nodes. Missing or unsupported choices return an error without substituting another model. Defaults remain Krea 2 for generation and Qwen for editing/outpaint. Upscaling and semantic selection retain their dedicated models.
 
@@ -184,6 +186,7 @@ With `LLM_HANDOFF=0`, the server never touches the container, and an LLM must as
   **Krea 2 Turbo (generation):**
   - `krea2_turbo_fp8_scaled.safetensors` (diffusion_models) — 12B DiT, FP8; 8 steps, `er_sde`/simple, CFG 1.0 (distilled, CFG off)
   - `qwen3vl_4b_fp8_scaled.safetensors` (text_encoders) — Qwen3-VL 4B, CLIP type `krea2`
+  - `krea2_style_reference.safetensors` (loras, 0.46 GB, optional) — style references, from [Comfy-Org/Krea-2](https://huggingface.co/Comfy-Org/Krea-2)
   - `qwen_image_vae.safetensors` (vae, shared with ANIMA)
 
   **ANIMA (anime generation):**

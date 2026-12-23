@@ -254,7 +254,7 @@
         "Node name for S&R": "CLIPTextEncode"
       },
       "widgets_values": [
-        ""
+        "worst quality, low quality, artist name, blurry, jpeg artifacts, chromatic aberration"
       ],
       "widgets_values_named": {
         "text": ""

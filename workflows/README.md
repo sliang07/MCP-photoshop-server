@@ -1,6 +1,6 @@
 # MCP Image Presets
 
-Open a file from `ui/` in ComfyUI, or find it in **Workflows → MCP Image Presets** on this installation. Files in `api/` are executable prompt graphs for ComfyUI's API; they are not the visual editor format. Existing workflows are unchanged.
+Open a file from `ui/` in ComfyUI, or find it in **Workflows → My Workflows → MCP Image Presets** on this installation. Files in `api/` are executable prompt graphs for ComfyUI's API; they are not the visual editor format. Existing workflows are unchanged.
 
 | File stem | Purpose |
 |---|---|
@@ -8,9 +8,9 @@ Open a file from `ui/` in ComfyUI, or find it in **Workflows → MCP Image Prese
 | `minimax_h3_reference_edit` | H3 edit/restyle from one image (`<Picture 1>`) |
 | `minimax_h3_two_references` | H3 composition from two images (`<Picture 1>` and `<Picture 2>`) |
 | `krea2_text_to_image` | Krea 2 Turbo generation, 8 steps/CFG 1.0 (`er_sde`/simple) |
-| `qwen21_text_to_image` | Qwen Image 2.1 generation, existing custom 30 steps/CFG 3 preset |
+| `qwen21_text_to_image` | Qwen Image 2.1 generation, 40 steps/CFG 1 |
 | `qwen21_reference_edit` | Qwen Image 2.1 instruction editing |
-| `anima_text_to_image` | Anima Aesthetic illustration, 30 steps/CFG 4 |
+| `anima_text_to_image` | Anima Aesthetic illustration, 30 steps/CFG 4, with the model card's suggested negative prompt |
 | `upscale_general_4x` | General image upscaling with the installed RealESRGAN_x4plus model |
 
 Replace the mug example in each `LoadImage` node with your own image. The two-reference example initially uses the same mug in both slots; select two intended references and describe their roles. `examples/mcp_h3_example.png` is included and already installed in ComfyUI's input folder. When moving the pack to another installation, upload it or select another input. All model files must already exist; this pack downloads nothing.

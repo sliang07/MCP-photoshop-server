@@ -4,6 +4,13 @@
 > Current generation/editing behavior: `generate_image` defaults to Krea 2 Turbo (`krea2`, 8 steps, `er_sde`/simple, CFG 1.0 distilled) — generation only. `edit_image` defaults to Qwen Image 2.1 (`qwen21`, user-requested 30 steps, CFG 3, Euler/simple); `outpaint` accepts `qwen21` only. `qwen` and `qwen2511` are retired; the FLUX.2 Dev (`flux2`) backend is removed. Earlier FLUX.2/Klein sampling values below are historical.
 > Location: project root of this repository (mcp-photoshop-server)
 
+## 2026-12-23 Krea 2 style references
+
+- `generate_image` takes `style_reference_paths` (1-3 images, krea2 only) and `style_strength` (above 0, up to 2; default 1.0); `batch_generate` and `submit_generation_job` take the same fields per job. Paths and values are checked before ComfyUI starts, so a mistake never pauses the LLM. Background jobs read the files again when each image starts.
+- `editing.build_krea2_style_workflow` follows ComfyUI's installed template: style LoRA, `ModelSamplingFlux` 1.15/0.5, `TextEncodeQwenImageEditPlus`, `FluxKontextMultiReferenceLatentMethod` (`index_timestep_zero`), 8 steps, CFG 1, Euler/simple. Plain Krea 2 keeps its own `er_sde` graph.
+- `krea2_style_reference.safetensors` is a style LoRA, not a step-cutting one. A missing LoRA or node is reported under `style_reference` in the capabilities and never ignored.
+- Ten test images (two styles, two subjects): the style carried over in all eight styled ones, and lettering in the reference came back as gibberish.
+
 ## 2026-10-18 Krea 2 Turbo (krea2) replaces FLUX.2 Dev as the default generation model
 
 - `config.py`: `MODEL_FLUX2`/encoder/VAE constants replaced by `MODEL_KREA2` (`krea2_turbo_fp8_scaled.safetensors`), `MODEL_KREA2_TEXT_ENCODER` (`qwen3vl_4b_fp8_scaled.safetensors`, CLIP type `krea2` — native to ComfyUI 0.41.0) and `MODEL_KREA2_VAE` (`qwen_image_vae.safetensors`, shared with ANIMA). Model discovery also accepts fallback weight names (nvfp4 / int8_convrot / bf16 variants of the UNET and encoder).
@@ -121,15 +128,16 @@
 - Verification: all 103 regression tests passed. A fresh real MCP stdio connection listed 39 tools, confirmed master rules in all four image-tool descriptions, and successfully read Flux, Anima and Qwen guidance without starting ComfyUI. Evidence: `verification/master_prompt_mcp_status.json`. The persistent HTTP server was not restarted.
 - After adding the Qwen files: all 106 tests passed, including task-based source selection, missing-file errors, single-image wording and mask-only numbering. Real MCP stdio calls returned exact full text and matching SHA-256 for Qwen generation/editing/outpaint and unchanged Flux/Anima sources; all four tool descriptions selected the correct Qwen master. Evidence: `verification/qwen_master_prompt_mcp_status.json`. No GPU inference or persistent-server restart was needed.
 
-## Active sampling presets (updated 2026-10-18)
+## Active sampling presets (updated 2026-12-23)
 
 | Installed backend | Steps | CFG | Sampler | Scheduler |
 |---|---|---|---|---|
-| `qwen21` | 30 | 3 | Euler | Simple |
+| `qwen21` generation | 40 | 1 | Euler | Simple |
+| `qwen21` editing, outpaint | 30 | 3 | Euler | Simple |
 | `krea2` (Turbo FP8, CFG-distilled) | 8 | 1.0 | `er_sde` | Simple |
 | `anima` (Aesthetic v1.1) | 30 | 4 | `er_sde` | Simple |
 
-- User requested these presets. Qwen's 30/3 is a custom preference; the [official Qwen 2.1 workflow](https://docs.comfy.org/tutorials/image/qwen/qwen-image-2-1#sampler-settings) still recommends 25/1. Do not describe 30/3 as official or attach older Lightning/Flash/AuraFlow recipes to 2.1.
+- User requested these presets. On 2026-12-23 the user switched Qwen generation from 30/3 to 40/1 after a blind comparison (40/1 won 7 of 10 generation pairs; 30/3 won 5 edits, tied 4, lost 1). `negative_prompt` has no effect at CFG 1, so generation drops it and reports that; use steps=30, cfg=3 when it is needed. Neither preset is the official one: the [official Qwen 2.1 workflow](https://docs.comfy.org/tutorials/image/qwen/qwen-image-2-1#sampler-settings) still recommends 25/1. Do not describe 30/3 as official or attach older Lightning/Flash/AuraFlow recipes to 2.1.
 - Sampling defaults live in `editing.model_profiles` and are consumed by generation, batch generation, editing and outpainting. Qwen editing/outpaint CFG now reads that profile instead of a hard-coded 1. The capability report includes sampler, scheduler and denoise. Removed unused global 20-step/CFG-1.5 constants from config.py.
 - Denoise is 1.0 (full schedule); generation defaults to 1024x1024. Anima's documented range is 30–50 steps/CFG 4–5 at roughly 1MP, e.g. 1024x1024 or 896x1152. Existing explicit steps/CFG arguments remain honored where exposed; samplers/schedulers use the profile.
 - [Krea 2 Turbo](https://krea.ai) is CFG-distilled: 8 steps, `er_sde`/simple, CFG 1.0, Qwen3-VL 4B FP8 encoder (CLIP type `krea2`) and the shared Qwen Image VAE. Both FLUX.2 checkpoints (Klein and Dev) are retired from the MCP backend; the Dev weights remain on disk for standalone ComfyUI workflows. [Anima Aesthetic](https://huggingface.co/circlestone-labs/Anima#generation-settings) is not Turbo. README lists the same active values.
@@ -247,7 +255,7 @@
 ### AI Image Generation (1)
 | Tool | Signature | Description |
 |------|-----------|-------------|
-| `generate_image` | `(prompt, model="krea2", width=1024, height=1024, steps=None, cfg=None, seed=None, negative_prompt="", session_id="default", timeout=None)` | txt2img via Krea 2 (Turbo, default), Qwen 2.1, Anima, or MiniMax H3 (experimental stills); model-specific sampling defaults |
+| `generate_image` | `(prompt, model="krea2", width=1024, height=1024, steps=None, cfg=None, seed=None, negative_prompt="", session_id="default", timeout=None, style_reference_paths=None, style_strength=None)` | txt2img via Krea 2 (Turbo, default), Qwen 2.1, Anima, or MiniMax H3 (experimental stills); model-specific sampling defaults |
 
 ### Prompt Guidance (1)
 | Tool | Signature | Description |
@@ -435,6 +443,7 @@
 |-------|-----------|---------|
 | `krea2_turbo_fp8_scaled.safetensors` | diffusion_models | Krea 2 Turbo 12B DiT (FP8) — generation only; 8 steps, `er_sde`/simple, CFG 1.0 (distilled) |
 | `qwen3vl_4b_fp8_scaled.safetensors` | text_encoders | Krea 2 text encoder; CLIP type `krea2` |
+| `krea2_style_reference.safetensors` | loras | Optional: Krea 2 style references |
 | `qwen_image_vae.safetensors` | vae | Krea 2 VAE (shared with ANIMA) |
 | `anima-aesthetic-v1.1.safetensors` | diffusion_models | Text-to-image (anime — ANIMA) |
 | `qwen_3_06b_base.safetensors` | text_encoders | ANIMA text encoder |

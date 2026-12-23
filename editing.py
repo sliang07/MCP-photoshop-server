@@ -11,9 +11,12 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps
 from mcp.types import ImageContent, TextContent
 
 from config import (MODEL_ANIMA, MODEL_ANIMA_TEXT_ENCODER, MODEL_ANIMA_VAE,
-                    MODEL_KREA2, MODEL_KREA2_TEXT_ENCODER, MODEL_KREA2_VAE)
+                    MODEL_KREA2, MODEL_KREA2_STYLE_LORA, MODEL_KREA2_TEXT_ENCODER, MODEL_KREA2_VAE)
 from gpu_handoff import NEED_MB
 from prompt_rules import unwrap_prompt, with_prompt_rules
+
+
+MAX_STYLE_REFERENCES = 3  # image inputs on the encoder node
 
 
 def model_options(info, loader, field):
@@ -52,10 +55,11 @@ def model_profiles(info, task):
           (MODEL_KREA2_TEXT_ENCODER, "qwen3vl_4b_bf16.safetensors", "qwen3vl_4b_int8_convrot.safetensors"),
           MODEL_KREA2_VAE, None, 8, 1.0,
           "Aesthetic-first text-to-image (Krea 2 Turbo FP8, 12B DiT, 8 steps, er_sde/simple, CFG off). "
-          "Generation only: instruction edits, reference conditioning and outpainting use qwen21."),
+          "Generation only: instruction edits, subject references and outpainting use qwen21. "
+          "style_reference_paths copies the look of up to 3 images."),
         ("qwen21", ("qwen_image_2.1_int8_convrot.safetensors", "qwen_image_2.1_bf16.safetensors"),
           ("qwen3vl_8b_int8_convrot.safetensors", "qwen3vl_8b_w4a8.safetensors", "qwen3vl_8b_bf16.safetensors"),
-          "qwen_image_2.1_vae_bf16.safetensors", 15, 30, 3.0,
+          "qwen_image_2.1_vae_bf16.safetensors", 15, *((40, 1.0) if task == "generation" else (30, 3.0)),
           "Detailed generation, typography, transparent output, instruction and reference-guided edits."),
         ("anima", (MODEL_ANIMA, "anima-base-v1.0.safetensors"),
          (MODEL_ANIMA_TEXT_ENCODER,), MODEL_ANIMA_VAE, 0, 30, 4.0,
@@ -99,12 +103,19 @@ def model_profiles(info, task):
             missing = sorted({n["class_type"] for n in graph.values()} - info.keys())
         profile["missing"] = missing
         profile["available"] = not missing
+        if name == "krea2":
+            lora = resolve_model(model_options(info, "LoraLoaderModelOnly", "lora_name"), MODEL_KREA2_STYLE_LORA)
+            graph = build_krea2_style_workflow({**profile, "style_lora": lora}, "check", ["check.png"], 1.0, 512, 512, steps, cfg, 1)
+            style_missing = ([] if lora else [MODEL_KREA2_STYLE_LORA]) + sorted({n["class_type"] for n in graph.values()} - info.keys())
+            profile["style_lora"] = lora
+            profile["style_reference"] = {"available": profile["available"] and not style_missing, "missing": style_missing,
+                                          "max_images": MAX_STYLE_REFERENCES, "default_strength": 1.0, "sampler": "euler"}
         profiles[name] = profile
     return profiles
 
 
 def build_generation_workflow(backend, profile, prompt, negative_prompt="", width=1024, height=1024,
-                              steps=None, cfg=None, seed=None):
+                              steps=None, cfg=None, seed=None, style_images=None, style_strength=1.0):
     """Native ComfyUI text-to-image graphs, with per-model sampling defaults."""
     if backend not in ("krea2", "qwen21", "anima", "minimax_h3"):
         raise ValueError("model must be krea2, qwen21, anima or minimax_h3")
@@ -113,6 +124,8 @@ def build_generation_workflow(backend, profile, prompt, negative_prompt="", widt
     seed = secrets.randbits(63) if seed is None else seed
     if backend == "minimax_h3":
         return build_h3_image_workflow(profile, prompt, width, height, steps, seed)
+    if style_images:
+        return build_krea2_style_workflow(profile, prompt, style_images, style_strength, width, height, steps, cfg, seed)
     graph = {}
 
     def node(kind, **inputs):
@@ -139,6 +152,72 @@ def build_generation_workflow(backend, profile, prompt, negative_prompt="", widt
     decoded = node("VAEDecode", samples=sampled, vae=vae)
     node("SaveImage", images=decoded, filename_prefix=f"mcp_{backend}")
     return graph
+
+
+def build_krea2_style_workflow(profile, prompt, images, strength, width, height, steps, cfg, seed):
+    """Krea 2 with a style LoRA and 1-3 style images, following ComfyUI's own template (euler, not er_sde)."""
+    graph = {}
+
+    def node(kind, **inputs):
+        key = str(len(graph) + 1)
+        graph[key] = {"class_type": kind, "inputs": inputs}
+        return [key, 0]
+
+    model = node("UNETLoader", unet_name=profile["model"], weight_dtype="default")
+    model = node("LoraLoaderModelOnly", model=model, lora_name=profile["style_lora"], strength_model=strength)
+    model = node("ModelSamplingFlux", model=model, max_shift=1.15, base_shift=0.5, width=width, height=height)
+    clip = node("CLIPLoader", clip_name=profile["clip"], type="krea2")
+    vae = node("VAELoader", vae_name=profile["vae"])
+    loaded = {f"image{i}": node("LoadImage", image=name) for i, name in enumerate(images, 1)}
+    positive = node("TextEncodeQwenImageEditPlus", clip=clip, vae=vae, prompt=prompt, **loaded)
+    positive = node("FluxKontextMultiReferenceLatentMethod", conditioning=positive,
+                    reference_latents_method="index_timestep_zero")
+    negative = node("ConditioningZeroOut", conditioning=positive)
+    latent = node("EmptyLatentImage", width=width, height=height, batch_size=1)
+    sampled = node("KSampler", model=model, positive=positive, negative=negative, latent_image=latent,
+                   seed=seed, steps=steps, cfg=cfg, sampler_name="euler", scheduler="simple", denoise=1.0)
+    decoded = node("VAEDecode", samples=sampled, vae=vae)
+    node("SaveImage", images=decoded, filename_prefix="mcp_krea2_style")
+    return graph
+
+
+def load_style_references(model, paths=None, strength=None):
+    """Check the style options and return (PNG bytes per image, strength) without starting ComfyUI."""
+    paths = [paths] if isinstance(paths, str) else list(paths or [])
+    if not paths:
+        if strength is not None:
+            raise ValueError("style_strength needs style_reference_paths")
+        return [], 1.0
+    if model != "krea2":
+        raise ValueError("style_reference_paths works with model='krea2' only; for qwen21 or minimax_h3 "
+                         "open an image and use edit_image with reference_paths")
+    if len(paths) > MAX_STYLE_REFERENCES:
+        raise ValueError(f"style_reference_paths accepts at most {MAX_STYLE_REFERENCES} images")
+    strength = 1.0 if strength is None else float(strength)
+    if not 0 < strength <= 2:
+        raise ValueError("style_strength must be above 0 and at most 2 (1.0 default, 0.7 for crisper lines)")
+    images = []
+    for path in paths:
+        try:
+            with Image.open(Path(path)) as opened:
+                image = ImageOps.exif_transpose(opened).convert("RGBA")
+        except OSError as error:
+            raise ValueError(f"Cannot read style reference {path}: {error}") from error
+        # The encoder has no alpha input: flatten on white. It scales to about 1 MP itself.
+        image = Image.alpha_composite(Image.new("RGBA", image.size, "white"), image).convert("RGB")
+        image.thumbnail((2048, 2048), Image.Resampling.LANCZOS)
+        images.append(png_bytes(image))
+    return images, strength
+
+
+async def upload_style_references(comfy, profile, images):
+    """Upload checked style images; report a missing LoRA or node instead of ignoring the reference."""
+    if not images:
+        return []
+    if not profile["style_reference"]["available"]:
+        raise ValueError(f"Krea 2 style references are unavailable: {profile['style_reference']['missing']}. "
+                         "Call get_editing_capabilities.")
+    return [await comfy.upload_image(image, f"mcp_style_{secrets.token_hex(12)}.png") for image in images]
 
 
 def build_edit_workflow(backend, profile, prompt, images, width, height, steps, seed, resolution=0, cfg=None):

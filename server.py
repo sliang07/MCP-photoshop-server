@@ -34,7 +34,8 @@ from comfy_client import ComfyUIClient
 from canvas import Canvas, BLEND_MODES
 from session import SessionManager
 from editing import (register_editing_tools, model_profiles, build_generation_workflow,
-                     build_edit_workflow, prepare_image, png_bytes)
+                     build_edit_workflow, prepare_image, png_bytes, load_style_references,
+                     upload_style_references)
 from prompt_rules import get_prompt_guidance, prepare_prompts, unwrap_prompt, with_prompt_rules
 from project import load_project, save_project
 from gpu_handoff import GpuHandoff, NEED_MB
@@ -52,7 +53,7 @@ GPU_BATCH_RULE = """Editing: open_image first, then edit_image (Qwen Image 2.1 b
 
 Layer editing: edit_image(layer_index=...) edits only that layer's pixels and preserves its settings. output_mode=extract uses Qwen 2.1 to add an extracted subject as a new layer; inspect the preview and has_transparency. Use set_layer_visibility to compare layers, export_mask to reuse a selection as an independent edit mask, and save_project/open_project for layered documents. Project opening starts a fresh undo history.
 
-Model selection: generate_image, batch_generate and submit_generation_job accept model=krea2 (aesthetic-first, 8-step Turbo), qwen21 (detail, typography, alpha), anima (anime/illustration), or minimax_h3 (experimental H3 stills). edit_image accepts backend=qwen21 or minimax_h3; outpaint accepts qwen21 only. H3 uses <Picture 1> for the canvas and subsequent numbered pictures for references. Anima and Krea 2 are generation-only. Choose for the user's task and omit steps/cfg to use model-specific defaults. get_editing_capabilities reports availability per task. Never claim a missing model ran, or substitute one silently. Upscaling and semantic selection use their dedicated models.
+Model selection: generate_image, batch_generate and submit_generation_job accept model=krea2 (aesthetic-first, 8-step Turbo), qwen21 (detail, typography, alpha), anima (anime/illustration), or minimax_h3 (experimental H3 stills). edit_image accepts backend=qwen21 or minimax_h3; outpaint accepts qwen21 only. H3 uses <Picture 1> for the canvas and subsequent numbered pictures for references. Anima and Krea 2 are generation-only. To copy the look of an image, generate with model=krea2 and style_reference_paths; to keep a person or object from an image, use edit_image with reference_paths. Choose for the user's task and omit steps/cfg to use model-specific defaults. get_editing_capabilities reports availability per task. Never claim a missing model ran, or substitute one silently. Upscaling and semantic selection use their dedicated models.
 
 Background generation: submit_generation_job returns an ID, retains the full input list, and exports each completed image before starting the next. Poll get_job_status or list_jobs on the same server. cancel_job finishes the current image and skips remaining images without interrupting other jobs. Jobs survive an HTTP client disconnect only while the MCP server process runs; closing a stdio server or restarting loses workers/status, but exported files remain. batch_generate still waits for the whole batch before exporting.
 
@@ -105,6 +106,17 @@ def _jobs_need_mb(jobs):
     """Free GPU memory needed by the most demanding model in a job list."""
     models = [job.get("model", "krea2") for job in jobs if isinstance(job, dict)] if isinstance(jobs, list) else []
     return max((NEED_MB.get(model, 0) for model in models), default=0)
+
+
+def _load_job_styles(jobs):
+    """Read every job's style references before ComfyUI starts, so a bad path fails early."""
+    styles = []
+    for i, job in enumerate(jobs):
+        try:
+            styles.append(load_style_references(job.get("model", "krea2"), job.get("style_reference_paths"), job.get("style_strength")))
+        except (TypeError, ValueError) as error:
+            raise ValueError(f"Job {i}: {error}") from error
+    return styles
 
 
 async def free_or_kill_based_on_pressure(comfy_client: ComfyUIClient) -> None:
@@ -334,29 +346,38 @@ async def get_prompt_guidance_tool(model: Literal["krea2", "qwen21", "anima", "m
 @handoff.tool(lambda args: NEED_MB.get(args["model"], 0))
 async def generate_image(prompt: str, model: Literal["krea2", "qwen21", "anima", "minimax_h3"] = "krea2", width: int = 1024, height: int = 1024,
                          steps: Optional[int] = None, cfg: Optional[float] = None, seed: Optional[int] = None, negative_prompt: str = "",
-                         session_id: str = "default", timeout: Optional[int] = None):
+                         session_id: str = "default", timeout: Optional[int] = None,
+                         style_reference_paths: Optional[list[str]] = None, style_strength: Optional[float] = None):
     """Generate an image from text. Automatically starts ComfyUI; no manual startup is required.
 
     Choose model='krea2' for aesthetic-first generation (Krea 2 Turbo FP8, 8 steps/er_sde/simple, CFG off),
-    'qwen21' for detail, typography or transparent output (custom 30 steps/CFG 3),
+    'qwen21' for detail, typography or transparent output (40 steps/CFG 1),
     'anima' for anime/illustration (30 steps/CFG 4), or 'minimax_h3' for experimental H3 stills
     (20 steps/res_multistep/simple, frame 0 of 5, RGB). Omit steps/cfg for these defaults.
     H3 ignores cfg and negative_prompt (reported), rounds dimensions up to 32, and allows 3600 seconds.
     For krea2, negative_prompt is unused and reported if supplied; raising cfg above 1.0 runs
     true classifier-free guidance. Express desired constraints positively in prompt.
+    For qwen21, negative_prompt only works with cfg above 1.0 (steps=30, cfg=3); at the default it is dropped and reported.
+    style_reference_paths (krea2 only): 1-3 image files whose look (medium, line, color, texture) is copied
+    onto the prompt's subject. Describe only the subject and scene, not the style. Pick images without lettering;
+    text in them returns as gibberish. style_strength defaults to 1.0; 0.7 gives bolder, crisper lines.
+    It does not copy a person or object: for that use edit_image with reference_paths.
     get_editing_capabilities reports installed choices. For changes to an existing
     image use edit_image instead. A missing model is reported, never silently substituted.
     """
     try:
         if model not in ("krea2", "qwen21", "anima", "minimax_h3"):
             raise ValueError("model must be krea2, qwen21, anima or minimax_h3")
+        style_images, style_strength = load_style_references(model, style_reference_paths, style_strength)
         await comfy.start_comfyui()
         profile = model_profiles(await comfy.get_object_info(), "generation")[model]
         if not profile["available"]:
             raise ValueError(f"{model} is unavailable: {profile['missing']}. Call get_editing_capabilities.")
-        prompt, negative_prompt, adjustments = prepare_prompts(model, profile["model"], prompt, negative_prompt)
+        prompt, negative_prompt, adjustments = prepare_prompts(
+            model, profile["model"], prompt, negative_prompt, profile["default_cfg"] if cfg is None else cfg)
+        style_files = await upload_style_references(comfy, profile, style_images)
         workflow = build_generation_workflow(model, profile, prompt, negative_prompt,
-                                             width, height, steps, cfg, seed)
+                                             width, height, steps, cfg, seed, style_files, style_strength)
         if model == "minimax_h3" and cfg is not None and cfg != 1.0:
             adjustments.append("H3 uses BasicGuider; the supplied cfg is unused")
         result = await run_workflow(workflow, timeout=timeout or (3600 if model == "minimax_h3" else 1800 if model in ("krea2", "qwen21") else None))
@@ -367,7 +388,8 @@ async def generate_image(prompt: str, model: Literal["krea2", "qwen21", "anima",
         if canvas is None or canvas.width != img.width or canvas.height != img.height:
             canvas = sessions.create(session_id, img.width, img.height, (0, 0, 0, 0))
         idx = canvas.add_layer(name=f"Generated: {prompt[:30]}", image=img)
-        content = [TextContent(text=f"Generated image ({img.width}x{img.height}) as layer {idx}. Model: {model}")]
+        style = f", {len(style_files)} style reference(s) at strength {style_strength}" if style_files else ""
+        content = [TextContent(text=f"Generated image ({img.width}x{img.height}) as layer {idx}. Model: {model}{style}")]
         if adjustments:
             content.append(TextContent(text=json.dumps({"prompt_adjustments": adjustments,
                            "effective_prompt": prompt, "negative_prompt": negative_prompt}, ensure_ascii=False)))
@@ -1202,8 +1224,11 @@ async def batch_generate_tool(jobs: list[dict], export_dir: Optional[str] = None
     jobs: list of job objects, each with 'prompt' (required) and optional
     'model' ('krea2' aesthetic-first / 'qwen21' detail, typography, alpha / 'anima' anime / 'minimax_h3' experimental stills), 'width', 'height', 'steps', 'cfg',
     'seed', 'negative_prompt', and 'filename' (output basename without extension).
+    krea2 jobs also accept 'style_reference_paths' (1-3 image files whose look is copied; describe only the subject,
+    and avoid images with lettering) and 'style_strength' (1.0 default, 0.7 for crisper lines).
     Models may differ per job. Omitted steps/cfg use model defaults:
-    krea2=8/1.0, qwen21=30/3 (custom preset), anima=30/4, minimax_h3=20/BasicGuider. H3 cfg/negative_prompt are unused and reported.
+    krea2=8/1.0, qwen21=40/1, anima=30/4, minimax_h3=20/BasicGuider. H3 cfg/negative_prompt are unused and reported.
+    For qwen21, negative_prompt needs cfg above 1.0 (steps=30, cfg=3); at the default it is dropped and reported.
     For krea2 jobs, negative_prompt is unused/reported and cfg 1.0 keeps guidance off.
     This tool waits for the batch results before exporting. Use submit_generation_job for a returned job ID
     and per-image exports; its MCP server process must remain running. For work that must continue after
@@ -1225,6 +1250,7 @@ async def batch_generate_tool(jobs: list[dict], export_dir: Optional[str] = None
             model = job.get("model", "krea2")
             if model not in ("krea2", "qwen21", "anima", "minimax_h3"):
                 return [TextContent(text=f"Job {i}: 'model' must be 'krea2', 'qwen21', 'anima' or 'minimax_h3'")]
+        styles = _load_job_styles(jobs)
         await comfy.start_comfyui()
         profiles = model_profiles(await comfy.get_object_info(), "generation")
         workflows = []
@@ -1240,16 +1266,20 @@ async def batch_generate_tool(jobs: list[dict], export_dir: Optional[str] = None
             seed = job.get("seed")
             seed = int(seed) if seed is not None else secrets.randbits(63)
             prompt, negative_prompt, adjustments = prepare_prompts(
-                model, profile["model"], str(job["prompt"]), str(job.get("negative_prompt", "")))
+                model, profile["model"], str(job["prompt"]), str(job.get("negative_prompt", "")), cfg)
             if model == "minimax_h3" and cfg != 1.0:
                 adjustments.append("H3 uses BasicGuider; the supplied cfg is unused")
                 cfg = 1.0
+            style_images, style_strength = styles[i]
+            style_files = await upload_style_references(comfy, profile, style_images)
             workflows.append(build_generation_workflow(model, profile,
                 prompt=prompt, negative_prompt=negative_prompt,
                 width=int(job.get("width", DEFAULT_WIDTH)), height=int(job.get("height", DEFAULT_HEIGHT)),
-                steps=steps, cfg=cfg, seed=seed))
+                steps=steps, cfg=cfg, seed=seed, style_images=style_files, style_strength=style_strength))
             seeds.append(seed)
             setting = {"steps": steps, "cfg": cfg, "checkpoint": profile["model"]}
+            if style_files:
+                setting.update(style_references=len(style_files), style_strength=style_strength)
             if adjustments:
                 setting.update(prompt_adjustments=adjustments, effective_prompt=prompt, negative_prompt=negative_prompt)
             settings.append(setting)
@@ -1350,7 +1380,8 @@ async def submit_generation_job(jobs: list[dict], export_dir: Optional[str] = No
     Cancellation is graceful: current image finishes and exports; remaining images skipped, no Comfy interrupt.
 
     Supported job fields: prompt (required), model ('krea2' aesthetic-first / 'qwen21' detail, typography, alpha / 'anima' anime / 'minimax_h3' experimental stills), width, height, steps, cfg, seed, negative_prompt, filename.
-    Default steps/cfg: krea2=8/1.0, qwen21=30/3, anima=30/4, minimax_h3=20/BasicGuider (H3 cfg and negative_prompt unused).
+    krea2 jobs also accept style_reference_paths (1-3 image files whose look is copied) and style_strength (1.0 default); keep those files until the job ends.
+    Default steps/cfg: krea2=8/1.0, qwen21=40/1 (negative_prompt needs cfg above 1.0), anima=30/4, minimax_h3=20/BasicGuider (H3 cfg and negative_prompt unused).
     timeout_per_image: optional seconds per image; omitted uses the selected model's timeout.
     """
     try:
@@ -1369,6 +1400,7 @@ async def submit_generation_job(jobs: list[dict], export_dir: Optional[str] = No
             model = job.get("model", "krea2")
             if model not in ("krea2", "qwen21", "anima", "minimax_h3"):
                 return [TextContent(text=f"Job at index {i} has invalid model '{model}'. Must be krea2, qwen21, anima or minimax_h3.")]
+        _load_job_styles(jobs)
         report = generation_jobs.submit(jobs, export_dir=export_dir, export_format=fmt, timeout_per_image=timeout_per_image)
         return [TextContent(text=json.dumps(report, indent=2))]
     except Exception as e:

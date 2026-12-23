@@ -52,6 +52,7 @@ DEFAULT_HEIGHT = 1024
 MODEL_KREA2 = "krea2_turbo_fp8_scaled.safetensors"
 MODEL_KREA2_TEXT_ENCODER = "qwen3vl_4b_fp8_scaled.safetensors"
 MODEL_KREA2_VAE = "qwen_image_vae.safetensors"
+MODEL_KREA2_STYLE_LORA = "krea2_style_reference.safetensors"
 
 # ANIMA model (anime-style generation)
 MODEL_ANIMA = "anima-aesthetic-v1.1.safetensors"

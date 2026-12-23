@@ -66,8 +66,10 @@ verbatim (e.g. "monochrome ink wash style"). The installed backend is Krea 2 Tur
 default); raising cfg runs true classifier-free guidance and rarely helps. negative_prompt
 is unused; express desired constraints positively. Quote visible lettering exactly and
 specify its placement and typography. Krea 2 is generation-only: instruction edits,
-reference-guided edits and outpainting use qwen21. These rules adapt the local master to
-the installed Turbo preset.""",
+reference-guided edits and outpainting use qwen21. With style_reference_paths the images
+supply the style: describe only subject, scene and composition, and leave out medium, palette
+and style words. Use references without lettering, which would come back as gibberish. These
+rules adapt the local master to the installed Turbo preset.""",
     "anima": """Anima master (anima_prompt.txt): use a compact mix of lowercase visual tags
 and natural-language sentences; ordinary tags use spaces, not underscores. Keep each
 character's identity/appearance/clothes/action together. Use anime/illustration language
@@ -107,7 +109,8 @@ open ambiguities, never fixed user details. No quality boosters or commands in t
 Map wh_ratio to width/height (or per-job dimensions in batch_generate), using the model
 grid. Honor explicit dimensions/ratio; otherwise normally 3:2 horizontal, 2:3 vertical,
 1:1 for square icons/covers, 16:9 for wide presentations, 1:2 or 9:16 for tall screens.
-Set dimensions explicitly when choosing a ratio; the tool's default is still 1024x1024.""",
+Set dimensions explicitly when choosing a ratio; the tool's default is still 1024x1024.
+negative_prompt has no effect at the default cfg 1.0; state constraints positively in prompt.""",
     "editing": """Qwen edit master (qwen_image_2.1_system_prompt_edit.txt): lead with the
 operation in a decisive, affirmative, single-paragraph directive grounded in inspected
 inputs. Change only named attributes, at the requested strength, clearly enough to avoid
@@ -246,7 +249,7 @@ def _without_score_tags(text):
     return ",".join(kept).strip() if len(kept) != len(parts) else text
 
 
-def prepare_prompts(model, checkpoint, prompt, negative_prompt):
+def prepare_prompts(model, checkpoint, prompt, negative_prompt, cfg=None):
     positive, negative = unwrap_prompt(prompt), unwrap_prompt(negative_prompt)
     adjustments = []
     if (positive, negative) != (prompt, negative_prompt):
@@ -254,6 +257,9 @@ def prepare_prompts(model, checkpoint, prompt, negative_prompt):
     if model == "krea2" and negative:
         negative = ""
         adjustments.append("Krea 2 Turbo does not use negative_prompt; express desired constraints in prompt")
+    if model == "qwen21" and negative and cfg == 1.0:
+        negative = ""
+        adjustments.append("Qwen 2.1 does not use negative_prompt at cfg 1.0; express desired constraints in prompt, or pass cfg=3 with steps=30")
     if model == "minimax_h3" and negative:
         negative = ""
         adjustments.append("H3 uses BasicGuider without negative_prompt; express desired constraints in prompt")

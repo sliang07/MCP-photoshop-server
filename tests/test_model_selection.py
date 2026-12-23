@@ -26,7 +26,7 @@ class ModelSelectionTests(unittest.IsolatedAsyncioTestCase):
     async def test_generation_switches_weights_encoders_and_defaults(self):
         expected = {
             "krea2": ("krea2_turbo_fp8_scaled.safetensors", "krea2", 8, 1.0),
-            "qwen21": ("qwen/qwen_image_2.1_int8_convrot.safetensors", "qwen_image", 30, 3.0),
+            "qwen21": ("qwen/qwen_image_2.1_int8_convrot.safetensors", "qwen_image", 40, 1.0),
             "anima": ("anima-aesthetic-v1.1.safetensors", "stable_diffusion", 30, 4.0),
         }
         for model, (checkpoint, encoder, steps, cfg) in expected.items():
@@ -79,6 +79,32 @@ class ModelSelectionTests(unittest.IsolatedAsyncioTestCase):
                 else:
                     self.assertEqual(nodes["CLIPTextEncode"]["text"], "watermark")
 
+    async def test_qwen_reports_negative_prompt_dropped_only_at_cfg_1(self):
+        def negative():
+            nodes = {n["class_type"]: n["inputs"] for n in self.run.await_args.args[0].values()}
+            return nodes["TextEncodeQwenImage21"]["negative_prompt"]
+        for cfg in (None, 1.0):
+            result = await server.generate_image("bird", model="qwen21", cfg=cfg, negative_prompt="watermark")
+            self.assertEqual(negative(), "")
+            self.assertIn("at cfg 1.0", json.loads(result[1].text)["prompt_adjustments"][0])
+        result = await server.generate_image("bird", model="qwen21", steps=30, cfg=3, negative_prompt="watermark")
+        self.assertEqual(negative(), "watermark")
+        self.assertEqual(len(result), 1)
+        self.client.batch_run_workflows.return_value = [
+            {"history": {"_cached_file_bytes": self.image}, "error": None} for _ in range(2)]
+        with tempfile.TemporaryDirectory() as tmp:
+            out = await server.batch_generate_tool([
+                {"prompt": "bird", "model": "qwen21", "negative_prompt": "watermark"},
+                {"prompt": "bird", "model": "qwen21", "negative_prompt": "watermark", "cfg": 3}], export_dir=tmp)
+        records = json.loads(out[0].text)["results"]
+        self.assertIn("at cfg 1.0", records[0]["prompt_adjustments"][0])
+        self.assertNotIn("prompt_adjustments", records[1])
+
+    def test_qwen_defaults_differ_between_generation_and_edits(self):
+        settings = {t: model_profiles(node_info(), t)["qwen21"] for t in ("generation", "editing", "outpaint")}
+        self.assertEqual({t: (p["default_steps"], p["default_cfg"]) for t, p in settings.items()},
+                         {"generation": (40, 1.0), "editing": (30, 3.0), "outpaint": (30, 3.0)})
+
     async def test_unknown_and_unavailable_models_never_fall_back(self):
         out = await server.generate_image("bird", model="typo")
         self.assertIn("model must be", out[0].text)
@@ -111,8 +137,8 @@ class ModelSelectionTests(unittest.IsolatedAsyncioTestCase):
                 export_dir=tmp)
             report = json.loads(out[0].text)
             self.assertEqual(report["summary"]["ok"], 3)
-            self.assertEqual([r["steps"] for r in report["results"]], [8, 30, 30])
-            self.assertEqual([r["cfg"] for r in report["results"]], [1.0, 3.0, 4.0])
+            self.assertEqual([r["steps"] for r in report["results"]], [8, 40, 30])
+            self.assertEqual([r["cfg"] for r in report["results"]], [1.0, 1.0, 4.0])
             for record in report["results"]:
                 with Image.open(record["file"]) as img:
                     self.assertEqual(img.getpixel((0, 0))[3], 128)

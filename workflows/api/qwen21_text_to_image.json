@@ -59,8 +59,8 @@
         0
       ],
       "seed": 20260922,
-      "steps": 30,
-      "cfg": 3.0,
+      "steps": 40,
+      "cfg": 1.0,
       "sampler_name": "euler",
       "scheduler": "simple",
       "denoise": 1.0

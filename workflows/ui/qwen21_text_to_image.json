@@ -411,8 +411,8 @@
       "widgets_values": [
         20260922,
         "fixed",
-        30,
-        3.0,
+        40,
+        1.0,
         "euler",
         "simple",
         1.0
@@ -420,8 +420,8 @@
       "widgets_values_named": {
         "seed": 20260922,
         "control_after_generate": "fixed",
-        "steps": 30,
-        "cfg": 3.0,
+        "steps": 40,
+        "cfg": 1.0,
         "sampler_name": "euler",
         "scheduler": "simple",
         "denoise": 1.0

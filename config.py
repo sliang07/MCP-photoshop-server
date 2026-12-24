@@ -40,6 +40,7 @@ POLLING_INTERVAL = 1.0  # seconds between history polls (fallback)
 
 # Session settings
 MAX_UNDO_STEPS = int(os.getenv("MAX_UNDO_STEPS", "20"))
+MAX_UNDO_MEMORY_MB = int(os.getenv("MAX_UNDO_MEMORY_MB", "1024"))  # per document; older steps are compressed beyond this
 DEFAULT_CANVAS_WIDTH = 1024
 DEFAULT_CANVAS_HEIGHT = 1024
 DEFAULT_BG_COLOR = (255, 255, 255)

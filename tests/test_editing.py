@@ -2,6 +2,7 @@ import asyncio
 import base64
 import io
 import json
+import socket
 import subprocess
 import tempfile
 import unittest
@@ -446,18 +447,21 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
     async def test_is_running_rejects_foreign_listener_on_port(self):
         """T9.x regression: a non-ComfyUI HTTP listener answering 200 with a
         non-JSON body must not be mistaken for a running ComfyUI."""
+        self.client._is_port_unused = lambda: False
         await self.client.session.aclose()
         self.client.session = httpx.AsyncClient(transport=httpx.MockTransport(
             lambda request: httpx.Response(200, content=b"stub")))
         self.assertFalse(await self.client.is_running())
 
     async def test_is_running_rejects_json_that_is_not_an_object(self):
+        self.client._is_port_unused = lambda: False
         await self.client.session.aclose()
         self.client.session = httpx.AsyncClient(transport=httpx.MockTransport(
             lambda request: httpx.Response(200, json=["not", "an", "object"])))
         self.assertFalse(await self.client.is_running())
 
     async def test_is_running_accepts_comfyui_history(self):
+        self.client._is_port_unused = lambda: False
         await self.client.session.aclose()
         self.client.session = httpx.AsyncClient(transport=httpx.MockTransport(
             lambda request: httpx.Response(200, json={"prompt": {}, "queue": []})))
@@ -466,10 +470,43 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
     async def test_is_running_accepts_fresh_empty_history(self):
         """A brand-new ComfyUI returns {} from /history; that must count as running,
         otherwise start_comfyui would kill the healthy instance in a boot loop."""
+        self.client._is_port_unused = lambda: False
         await self.client.session.aclose()
         self.client.session = httpx.AsyncClient(transport=httpx.MockTransport(
             lambda request: httpx.Response(200, json={})))
         self.assertTrue(await self.client.is_running())
+
+    async def test_unused_port_means_not_running_without_a_request(self):
+        """A closed port takes Windows about 2 s to refuse, so a cold start must not wait for that."""
+        self.client.session = AsyncMock()
+        with socket.socket() as holder:
+            holder.bind(("127.0.0.1", 0))
+            port = holder.getsockname()[1]
+            self.client.base_url = f"http://127.0.0.1:{port}"
+            self.assertFalse(self.client._is_port_unused())
+        self.assertTrue(self.client._is_port_unused())
+        self.assertFalse(await self.client.is_running())
+        self.client.session.get.assert_not_awaited()
+
+    def test_port_held_on_all_interfaces_is_not_unused(self):
+        with socket.socket() as holder:
+            holder.bind(("0.0.0.0", 0))
+            self.client.base_url = f"http://127.0.0.1:{holder.getsockname()[1]}"
+            self.assertFalse(self.client._is_port_unused())
+
+    def test_only_the_local_address_is_checked_by_port(self):
+        for url in ("http://192.0.2.10:8188", "http://localhost:8188"):
+            self.client.base_url = url
+            self.assertFalse(self.client._is_port_unused())
+
+    async def test_port_is_left_alone_while_our_own_launch_loads(self):
+        self.client._is_port_unused = Mock(return_value=True)
+        self.client._comfyui_process = Mock(poll=Mock(return_value=None))
+        await self.client.session.aclose()
+        self.client.session = httpx.AsyncClient(transport=httpx.MockTransport(
+            lambda request: httpx.Response(200, json={})))
+        self.assertTrue(await self.client.is_running())
+        self.client._is_port_unused.assert_not_called()
 
     async def test_upload_uses_actual_server_name(self):
         await self.client.session.aclose()

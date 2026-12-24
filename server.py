@@ -15,6 +15,7 @@ import uuid
 from pathlib import Path
 from typing import Literal, Optional
 
+import numpy as np
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps, ImageChops
 
 from mcp.server.fastmcp import FastMCP
@@ -591,14 +592,12 @@ def _apply_sepia(img: Image.Image) -> Image.Image:
     else:
         rgb_img = img.convert("RGB")
         alpha = None
-    data = list(rgb_img.getdata())
-    new_data = []
-    for r, g, b in data:
-        tr = min(255, int(0.393 * r + 0.769 * g + 0.189 * b))
-        tg = min(255, int(0.349 * r + 0.686 * g + 0.168 * b))
-        tb = min(255, int(0.272 * r + 0.534 * g + 0.131 * b))
-        new_data.append((tr, tg, tb))
-    rgb_img.putdata(new_data)
+    r, g, b = (np.asarray(channel) for channel in rgb_img.split())
+    levels = np.arange(256, dtype=np.float64)
+    rgb_img = Image.merge("RGB", [
+        Image.fromarray(np.minimum(255, (levels * wr)[r] + (levels * wg)[g] + (levels * wb)[b]).astype(np.uint8))
+        for wr, wg, wb in ((0.393, 0.769, 0.189), (0.349, 0.686, 0.168), (0.272, 0.534, 0.131))
+    ])
     if alpha:
         return Image.merge("RGBA", (rgb_img.split() + (alpha,)))
     return rgb_img.convert("RGBA")
@@ -1118,23 +1117,13 @@ async def select_object_tool(description: str, threshold: int = 128, session_id:
     """
     Create a selection mask using simple color/region heuristics.
     description: color name or keyword (red, blue, green, sky, dark, light, white, black).
-    Uses PIL getdata/putdata for batch processing (no numpy, no pixel-by-pixel loop).
     """
     try:
         canvas = sessions.get_or_create(session_id)
         layer = canvas.layers[canvas.active_layer_index]
         img = layer.image.convert("RGB")
-        w, h = img.size
         desc = description.lower().strip()
-
-        # Split into channels for fast batch processing
-        r_ch, g_ch, b_ch = img.split()
-        r_data = r_ch.getdata()
-        g_data = g_ch.getdata()
-        b_data = b_ch.getdata()
-
-        # Build mask data as list
-        mask_data = []
+        r, g, b = (np.asarray(channel).astype(np.int32) for channel in img.split())
         color_map = {
             "yellow": (255, 255, 0), "purple": (128, 0, 128),
             "orange": (255, 165, 0), "cyan": (0, 255, 255),
@@ -1143,35 +1132,20 @@ async def select_object_tool(description: str, threshold: int = 128, session_id:
 
         if desc in color_map:
             tr, tg, tb = color_map[desc]
-            max_dist = threshold * 1.5
-            for r, g, b in zip(r_data, g_data, b_data):
-                dist = ((r - tr) ** 2 + (g - tg) ** 2 + (b - tb) ** 2) ** 0.5
-                mask_data.append(255 if dist < max_dist else 0)
+            selected = np.sqrt((r - tr) ** 2 + (g - tg) ** 2 + (b - tb) ** 2) < threshold * 1.5
+        elif desc in ("sky", "light", "white"):
+            selected = (r + g + b) / 3 > threshold
+        elif desc in ("dark", "shadow", "black"):
+            selected = (r + g + b) / 3 <= threshold
+        elif desc == "red":
+            selected = (r > threshold) & (g < threshold) & (b < threshold)
+        elif desc == "blue":
+            selected = (b > threshold) & (r < threshold) & (g < threshold)
+        elif desc == "green":
+            selected = (g > threshold) & (r < threshold) & (b < threshold)
         else:
-            for r, g, b in zip(r_data, g_data, b_data):
-                brightness = (r + g + b) / 3
-                select = False
-                if desc in ("sky", "light", "white"):
-                    select = brightness > threshold
-                elif desc in ("dark", "shadow", "black"):
-                    select = brightness <= threshold
-                elif desc == "red":
-                    select = r > threshold and g < threshold and b < threshold
-                elif desc == "blue":
-                    select = b > threshold and r < threshold and g < threshold
-                elif desc == "green":
-                    select = g > threshold and r < threshold and b < threshold
-                elif desc in color_map:
-                    tr, tg, tb = color_map[desc]
-                    dist = ((r - tr) ** 2 + (g - tg) ** 2 + (b - tb) ** 2) ** 0.5
-                    select = dist < (threshold * 1.5)
-                else:
-                    return [TextContent(text=f"Unknown object: '{description}'. Supported: red, blue, green, sky, dark, light, white, black, yellow, purple, orange, cyan, pink, brown")]
-                mask_data.append(255 if select else 0)
-
-        # Create mask from data
-        mask = Image.new("L", (w, h))
-        mask.putdata(mask_data)
+            return [TextContent(text=f"Unknown object: '{description}'. Supported: red, blue, green, sky, dark, light, white, black, yellow, purple, orange, cyan, pink, brown")]
+        mask = Image.fromarray(selected.astype(np.uint8) * 255)
         layer.mask = mask
         canvas._save_state()
         return [TextContent(text=f"Semantic mask created for '{description}' (threshold={threshold}).")]

@@ -1,8 +1,18 @@
 # Memory Bank — MCP Photoshop Server
 
-> Last updated: 2026-12-23
+> Last updated: 2026-12-24
 > Current generation/editing behavior: `generate_image` defaults to Krea 2 Turbo (`krea2`, 8 steps, `er_sde`/simple, CFG 1.0 distilled) — generation only. `edit_image` defaults to Qwen Image 2.1 (`qwen21`, user-requested 30 steps, CFG 3, Euler/simple); `outpaint` accepts `qwen21` only. `qwen` and `qwen2511` are retired; the FLUX.2 Dev (`flux2`) backend is removed. Earlier FLUX.2/Klein sampling values below are historical.
 > Location: project root of this repository (mcp-photoshop-server)
+
+## 2026-12-24 Faster canvas work and cold starts
+
+- A Rust rewrite was considered and rejected: tool calls cost about 1 ms and generation time is spent in ComfyUI. The slow spots were these four, fixed in Python with identical output.
+- `ComfyUIClient.is_running()` returns at once when nothing holds the port (`_is_port_unused`). It used to take 8 s before every cold start, because Windows needs about 2 s to refuse a connection. The check binds 0.0.0.0: an exclusive bind on 127.0.0.1 alone succeeds even when a program holds 0.0.0.0. It applies to `127.0.0.1` URLs only and is skipped while our own launch is loading.
+- Undo steps share unchanged pixels (`canvas._Pixels`) instead of storing every layer as PNG. History keeps private copies, so in-place edits cannot change earlier steps. Beyond `MAX_UNDO_MEMORY_MB` the oldest images are packed to PNG; no step is lost.
+- Blends use a 256x256 table per formula plus whole-number alpha mixing; masks use `ImageChops.multiply`; sepia and `select_object` use NumPy. A new table blend needs a module-level formula, because tables are cached per function.
+- At 1024x1024: overlay 2210 → 41 ms, multiply 1111 → 28 ms, mask 127 → 4 ms, rename with three layers 326 → 11 ms.
+- Live check, same Krea 2 image and seed run back to back (one run each, LLM handoff on): 72.3 s with the old code, 63.3 s with the new; the two images are identical.
+- Known and left alone: `soft_light` gives white for almost every input, and `overlay`/`hard_light` jump at mid-grey (they lack the usual factor 2). `tests/test_blend_modes.py` pins the current values; fixing them changes how existing projects look.
 
 ## 2026-12-23 Krea 2 style references
 
@@ -227,7 +237,7 @@
 |------|---------|----------------------|
 | `config.py` | Configuration constants, model names, ComfyUI lifecycle | `COMFYUI_URL`, `COMFYUI_START_CMD`, `COMFYUI_PYTHON`, `COMFYUI_MAIN`, `COMFYUI_ARGS`, `COMFYUI_AUTO_KILL`, `COMFYUI_IDLE_TIMEOUT`, `COMFYUI_START_TIMEOUT`, `WEBSOCKET_TIMEOUT`, `VRAM_PRESSURE_THRESHOLD_MB` |
 | `comfy_client.py` | ComfyUI API wrapper with auto-start/idle-kill lifecycle | `ComfyUIClient`: `start_comfyui()`, `kill_comfyui()`, `run_workflow_and_wait()`, `batch_run_workflows()`, `_listen_for_many()`, `_schedule_idle_kill()`, `_cancel_idle_kill()`, `submit_workflow()`, `upload_image()`, `get_output_file()`, `free_memory()` |
-| `canvas.py` | Layered document model with blend modes | `Canvas`: layers with 12 blend modes (all non-normal modes alpha-aware via `_blend_with_alpha` since 2026-09-18), masks, undo/redo stack (20 steps), `resize_canvas()`, `composite()`, `composite_rgb()`, `BLEND_MODES` dict |
+| `canvas.py` | Layered document model with blend modes | `Canvas`: layers with 12 blend modes (all non-normal modes alpha-aware via `_blend_with_alpha` since 2026-09-18), masks, undo/redo stack (20 steps; unchanged pixels are shared between steps), `resize_canvas()`, `composite()`, `composite_rgb()`, `BLEND_MODES` dict |
 | `session.py` | Per-session document management | `SessionManager`: `get_or_create()`, `get()`, `create()`, `replace()`, `delete()`, `get_default_session()`, `list_sessions()` |
 | `project.py` | Local layered-project persistence | `save_project()`, `load_project()`; atomic save, versioned manifest and lossless PNG members |
 | `jobs.py` | Process-owned background generation | `GenerationJobs`: submit, status, list, graceful cancel; serial workers and per-image results |
@@ -401,6 +411,7 @@
 | `COMFYUI_INPUT_DIR` | `None` (auto-detected) | ComfyUI input directory |
 | `COMFYUI_OUTPUT_DIR` | `None` (auto-detected) | ComfyUI output directory |
 | `MAX_UNDO_STEPS` | `20` | Maximum undo history entries |
+| `MAX_UNDO_MEMORY_MB` | `1024` | Uncompressed undo history kept per document; older steps beyond it are compressed, not dropped |
 
 ### Windows-Specific Handling
 - Redirects stdin from `/dev/null` to prevent console crashes

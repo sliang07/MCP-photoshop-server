@@ -299,6 +299,7 @@ See [`.env_example`](.env_example) for a complete reference. Key variables:
 | `VRAM_PRESSURE_THRESHOLD_MB` | `8192` | Kill ComfyUI if free VRAM drops below this (MB) |
 | `WEBSOCKET_TIMEOUT` | `600` | Seconds to wait for workflow completion |
 | `MAX_UNDO_STEPS` | `20` | Maximum undo history entries |
+| `MAX_UNDO_MEMORY_MB` | `1024` | Uncompressed undo history kept per document; older steps beyond it are compressed, not dropped |
 | `LOG_LEVEL` | `WARNING` | Logging verbosity (`DEBUG`, `INFO`, `WARNING`, `ERROR`) |
 
 ## Architecture
@@ -319,7 +320,7 @@ mcp-photoshop-server/
 ├── masters/            # Fallback master folder: blank example templates of the five expected files (the active directory comes from MASTER_PROMPT_DIR in .env)
 ├── run_openwebui.bat   # Streamable-HTTP launcher for Open WebUI (sets MCP_TRANSPORT=streamable-http)
 ├── MEMORY.md           # Project memory bank
-├── tests/              # Regression suite (234 tests)
+├── tests/              # Regression suite (251 tests)
 ├── .env_example        # Environment variable template
 ├── .gitignore          # Git ignore rules
 └── README.md

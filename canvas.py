@@ -3,14 +3,15 @@ Layered document canvas with blend modes, masks, and undo/redo history.
 Mirrors the mental model of a Photoshop document.
 """
 
-import copy
 import io
-from functools import partial
+import weakref
+from functools import lru_cache, partial
 from typing import Optional, Tuple
 
+import numpy as np
 from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
-from config import DEFAULT_CANVAS_WIDTH, DEFAULT_CANVAS_HEIGHT, DEFAULT_BG_COLOR, MAX_UNDO_STEPS
+from config import DEFAULT_CANVAS_WIDTH, DEFAULT_CANVAS_HEIGHT, DEFAULT_BG_COLOR, MAX_UNDO_MEMORY_MB, MAX_UNDO_STEPS
 
 
 # ----------------------------------------------------------------------- #
@@ -19,6 +20,12 @@ from config import DEFAULT_CANVAS_WIDTH, DEFAULT_CANVAS_HEIGHT, DEFAULT_BG_COLOR
 
 def _clamp(value: int) -> int:
     return max(0, min(255, int(value)))
+
+
+@lru_cache(maxsize=None)
+def _blend_table(fn) -> np.ndarray:
+    """fn(b, t) for every pair of 8-bit values, indexed by b * 256 + t. Built once per module-level fn."""
+    return np.array([fn(b, t) for b in range(256) for t in range(256)], dtype=np.uint8)
 
 
 def blend_normal(bottom: Image.Image, top: Image.Image, opacity: float = 1.0) -> Image.Image:
@@ -30,15 +37,12 @@ def blend_normal(bottom: Image.Image, top: Image.Image, opacity: float = 1.0) ->
     return Image.alpha_composite(bottom.convert("RGBA"), top)
 
 
-def _channel_loop_op(bottom_img: Image.Image, top_img: Image.Image, fn) -> Image.Image:
+def _channel_table_op(bottom_img: Image.Image, top_img: Image.Image, fn) -> Image.Image:
     """Apply a per-pixel pair function fn(b, t) -> value to every channel of two images."""
     channels = []
     for bottom_ch, top_ch in zip(bottom_img.split(), top_img.split()):
-        bottom_data = bottom_ch.getdata()
-        top_data = top_ch.getdata()
-        ch = bottom_ch.copy()
-        ch.putdata([fn(b, t) for b, t in zip(bottom_data, top_data)])
-        channels.append(ch)
+        pairs = np.asarray(bottom_ch).astype(np.uint16) * 256 + np.asarray(top_ch)
+        channels.append(Image.fromarray(_blend_table(fn)[pairs]))
     return Image.merge(bottom_img.mode, channels)
 
 
@@ -55,7 +59,7 @@ def _blend_with_alpha(bottom: Image.Image, top: Image.Image, rgb_op, opacity: fl
     layer is fully opaque, out is exactly rgb_op(bottom, top).
 
     rgb_op maps two same-size RGB images to their per-channel blend
-    (e.g. ImageChops.multiply or _channel_loop_op).
+    (e.g. ImageChops.multiply or _channel_table_op).
     """
     bottom = bottom.convert("RGBA")
     top = top.convert("RGBA")
@@ -73,16 +77,12 @@ def _blend_with_alpha(bottom: Image.Image, top: Image.Image, rgb_op, opacity: fl
     blended = rgb_op(Image.merge("RGB", bottom_rgb), Image.merge("RGB", top.split()[:3]))
 
     out_channels = []
-    top_alpha_data = top_alpha.getdata()
+    top_weight = np.asarray(top_alpha).astype(np.uint16)
+    bottom_weight = 255 - top_weight
     for bottom_ch, blended_ch in zip(bottom_rgb, blended.split()):
-        bottom_data = bottom_ch.getdata()
-        blended_data = blended_ch.getdata()
-        ch = blended_ch.copy()
-        ch.putdata([
-            _clamp(b + (t - b) * a / 255)
-            for b, t, a in zip(bottom_data, blended_data, top_alpha_data)
-        ])
-        out_channels.append(ch)
+        # The formula above in whole numbers, rounded down; the sum never exceeds 255 * 255.
+        mixed = np.asarray(bottom_ch) * bottom_weight + np.asarray(blended_ch) * top_weight
+        out_channels.append(Image.fromarray((mixed // 255).astype(np.uint8)))
 
     out_channels.append(ImageChops.screen(bottom.getchannel("A"), top_alpha))
     return Image.merge("RGBA", out_channels)
@@ -96,13 +96,15 @@ def blend_screen(bottom: Image.Image, top: Image.Image, opacity: float = 1.0) ->
     return _blend_with_alpha(bottom, top, ImageChops.screen, opacity)
 
 
+def _overlay(b, t):
+    if b < 128:
+        return _clamp((b * t) / 255)
+    return _clamp(255 - ((255 - b) * (255 - t)) / 255)
+
+
 def blend_overlay(bottom: Image.Image, top: Image.Image, opacity: float = 1.0) -> Image.Image:
     """Overlay: multiply if bottom < 128, screen if bottom >= 128."""
-    def op(b, t):
-        if b < 128:
-            return _clamp((b * t) / 255)
-        return _clamp(255 - ((255 - b) * (255 - t)) / 255)
-    return _blend_with_alpha(bottom, top, partial(_channel_loop_op, fn=op), opacity)
+    return _blend_with_alpha(bottom, top, partial(_channel_table_op, fn=_overlay), opacity)
 
 
 def blend_darken(bottom: Image.Image, top: Image.Image, opacity: float = 1.0) -> Image.Image:
@@ -113,49 +115,59 @@ def blend_lighten(bottom: Image.Image, top: Image.Image, opacity: float = 1.0) -
     return _blend_with_alpha(bottom, top, ImageChops.lighter, opacity)
 
 
+def _color_dodge(b, t):
+    if t >= 255:
+        return 255
+    return _clamp((b * 255) / (255 - t))
+
+
 def blend_color_dodge(bottom: Image.Image, top: Image.Image, opacity: float = 1.0) -> Image.Image:
-    def op(b, t):
-        if t >= 255:
-            return 255
-        return _clamp((b * 255) / (255 - t))
-    return _blend_with_alpha(bottom, top, partial(_channel_loop_op, fn=op), opacity)
+    return _blend_with_alpha(bottom, top, partial(_channel_table_op, fn=_color_dodge), opacity)
+
+
+def _color_burn(b, t):
+    if t <= 0:
+        return 255
+    if b <= 0:
+        return 0
+    return _clamp(255 - ((255 - b) * 255) / t)
 
 
 def blend_color_burn(bottom: Image.Image, top: Image.Image, opacity: float = 1.0) -> Image.Image:
-    def op(b, t):
-        if t <= 0:
-            return 255
-        if b <= 0:
-            return 0
-        return _clamp(255 - ((255 - b) * 255) / t)
-    return _blend_with_alpha(bottom, top, partial(_channel_loop_op, fn=op), opacity)
+    return _blend_with_alpha(bottom, top, partial(_channel_table_op, fn=_color_burn), opacity)
+
+
+def _hard_light(b, t):
+    if t < 128:
+        return _clamp((b * t) / 255)
+    return _clamp(255 - ((255 - b) * (255 - t)) / 255)
 
 
 def blend_hard_light(bottom: Image.Image, top: Image.Image, opacity: float = 1.0) -> Image.Image:
     """Same as overlay but swap roles of bottom and top."""
-    def op(b, t):
-        if t < 128:
-            return _clamp((b * t) / 255)
-        return _clamp(255 - ((255 - b) * (255 - t)) / 255)
-    return _blend_with_alpha(bottom, top, partial(_channel_loop_op, fn=op), opacity)
+    return _blend_with_alpha(bottom, top, partial(_channel_table_op, fn=_hard_light), opacity)
+
+
+def _soft_light(b, t):
+    dark = (b * t) / 255
+    light = 255 - ((255 - b) * (255 - t)) / 255
+    return _clamp(t * dark + b * light - dark * light)
 
 
 def blend_soft_light(bottom: Image.Image, top: Image.Image, opacity: float = 1.0) -> Image.Image:
-    def op(b, t):
-        dark = (b * t) / 255
-        light = 255 - ((255 - b) * (255 - t)) / 255
-        return _clamp(t * dark + b * light - dark * light)
-    return _blend_with_alpha(bottom, top, partial(_channel_loop_op, fn=op), opacity)
+    return _blend_with_alpha(bottom, top, partial(_channel_table_op, fn=_soft_light), opacity)
 
 
 def blend_difference(bottom: Image.Image, top: Image.Image, opacity: float = 1.0) -> Image.Image:
     return _blend_with_alpha(bottom, top, ImageChops.difference, opacity)
 
 
+def _exclusion(b, t):
+    return _clamp(b + t - (2 * b * t) / 255)
+
+
 def blend_exclusion(bottom: Image.Image, top: Image.Image, opacity: float = 1.0) -> Image.Image:
-    def op(b, t):
-        return _clamp(b + t - (2 * b * t) / 255)
-    return _blend_with_alpha(bottom, top, partial(_channel_loop_op, fn=op), opacity)
+    return _blend_with_alpha(bottom, top, partial(_channel_table_op, fn=_exclusion), opacity)
 
 
 BLEND_MODES = {
@@ -192,7 +204,7 @@ class Layer:
         self.mask = mask  # Grayscale image: 255 = visible, 0 = hidden
 
     def to_dict(self) -> dict:
-        """Serialize layer for undo history (compact form)."""
+        """Serialize the layer with PNG pixels, for project files."""
         buffer = io.BytesIO()
         self.image.save(buffer, format="PNG")
         return {
@@ -204,22 +216,42 @@ class Layer:
             "mask_data": self._save_mask() if self.mask else None,
         }
 
-    @classmethod
-    def from_dict(cls, data: dict) -> "Layer":
-        """Deserialize layer from undo history."""
-        layer = cls(name=data["name"])
-        layer.image = Image.open(io.BytesIO(data["image_data"]))
-        layer.opacity = data["opacity"]
-        layer.blend_mode = data["blend_mode"]
-        layer.visible = data["visible"]
-        if data.get("mask_data"):
-            layer.mask = Image.open(io.BytesIO(data["mask_data"]))
-        return layer
-
     def _save_mask(self) -> bytes:
         buffer = io.BytesIO()
         self.mask.save(buffer, format="PNG")
         return buffer.getvalue()
+
+
+class _Pixels:
+    """One image in the undo history, shared by consecutive steps that show the same pixels.
+
+    Holds its own copy, so editing a layer's image in place cannot change earlier steps.
+    Old ones are packed to PNG to limit memory.
+    """
+
+    def __init__(self, live: Image.Image):
+        self.image: Optional[Image.Image] = live.copy()
+        self.png: Optional[bytes] = None
+        self.raw_size = live.width * live.height * len(live.getbands())
+        self._live = weakref.ref(live)
+
+    def matches(self, live: Image.Image) -> bool:
+        """True if this copy came from (or was restored as) this very image and it is unchanged."""
+        return self._live() is live and self.image == live
+
+    def restore(self) -> Image.Image:
+        if self.image is None:
+            with Image.open(io.BytesIO(self.png)) as opened:
+                self.image = opened.copy()
+            self.png = None
+        live = self.image.copy()
+        self._live = weakref.ref(live)
+        return live
+
+    def pack(self):
+        buffer = io.BytesIO()
+        self.image.save(buffer, format="PNG", compress_level=1)
+        self.png, self.image = buffer.getvalue(), None
 
 
 # ----------------------------------------------------------------------- #
@@ -253,17 +285,49 @@ class Canvas:
     # ------------------------------------------------------------------ #
 
     def _save_state(self):
-        """Push current state to undo stack."""
-        state = {
+        """Push current state to undo stack. Pixels unchanged since the last step are shared with it."""
+        previous = self._history_pixels(self.undo_stack[-1:])
+
+        def pixels(image):
+            if image is None:
+                return None
+            return next((p for p in previous if p.matches(image)), None) or _Pixels(image)
+
+        self.undo_stack.append({
             "width": self.width,
             "height": self.height,
-            "layers": [l.to_dict() for l in self.layers],
+            "layers": [{
+                "name": l.name,
+                "image": pixels(l.image),
+                "opacity": l.opacity,
+                "blend_mode": l.blend_mode,
+                "visible": l.visible,
+                "mask": pixels(l.mask),
+            } for l in self.layers],
             "active_layer_index": self.active_layer_index,
-        }
-        self.undo_stack.append(state)
+        })
         if len(self.undo_stack) > self._max_undo:
             self.undo_stack.pop(0)
         self.redo_stack.clear()
+        self._limit_history_memory()
+
+    @staticmethod
+    def _history_pixels(states) -> list:
+        """The distinct images used by these steps, oldest first."""
+        return list({id(p): p for state in states for layer in state["layers"]
+                     for p in (layer["image"], layer["mask"]) if p is not None}.values())
+
+    def _limit_history_memory(self):
+        """Pack the oldest images once the raw ones exceed the limit. The current step stays raw."""
+        raw = [p for p in self._history_pixels(self.undo_stack) if p.image is not None]
+        total = sum(p.raw_size for p in raw)
+        current = {id(p) for p in self._history_pixels(self.undo_stack[-1:])}
+        for pixels in raw:
+            if total <= MAX_UNDO_MEMORY_MB * 1024 * 1024:
+                break
+            if id(pixels) not in current:
+                pixels.pack()
+                total -= pixels.raw_size
 
     def undo(self) -> bool:
         """Undo last operation. Returns True if successful."""
@@ -286,7 +350,10 @@ class Canvas:
         """Restore canvas from a saved state."""
         self.width = state["width"]
         self.height = state["height"]
-        self.layers = [Layer.from_dict(d) for d in state["layers"]]
+        self.layers = [Layer(name=saved["name"], image=saved["image"].restore(), opacity=saved["opacity"],
+                             blend_mode=saved["blend_mode"], visible=saved["visible"],
+                             mask=saved["mask"].restore() if saved["mask"] else None)
+                       for saved in state["layers"]]
         self.active_layer_index = state["active_layer_index"]
 
     # ------------------------------------------------------------------ #
@@ -500,14 +567,7 @@ class Canvas:
             mask = mask.convert("L")
         mask = mask.resize(img.size, Image.LANCZOS)
         r, g, b, a = img.split()
-        new_a = Image.blend(a, Image.new("L", a.size, 0), 1.0)
-        # Use mask as alpha multiplier
-        a_data = a.getdata()
-        m_data = mask.getdata()
-        new_a_data = [int(a_val * m_val / 255) for a_val, m_val in zip(a_data, m_data)]
-        new_a = mask.copy()
-        new_a.putdata(new_a_data)
-        return Image.merge("RGBA", (r, g, b, new_a))
+        return Image.merge("RGBA", (r, g, b, ImageChops.multiply(a, mask)))
 
     def composite(self) -> Image.Image:
         """Flatten all visible layers into a single RGBA image."""

@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import shlex
+import socket
 import subprocess
 import sys
 import tempfile
@@ -160,6 +161,23 @@ class ComfyUIClient:
     #  ComfyUI lifecycle management (auto-start / auto-kill)
     # ------------------------------------------------------------------ #
 
+    def _is_port_unused(self) -> bool:
+        """True when no local program holds the backend's port, so nothing can be running there.
+
+        Windows takes about 2 s to refuse a connection to a closed port; an exclusive bind
+        answers at once. It must cover all interfaces: binding 127.0.0.1 alone succeeds even
+        when a program listens on 0.0.0.0. Any other host or doubt returns False."""
+        endpoint = urlsplit(self.base_url)
+        if endpoint.hostname != "127.0.0.1" or not hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            return False
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            try:
+                probe.bind(("0.0.0.0", endpoint.port or 80))
+            except OSError:
+                return False
+        return True
+
     async def is_running(self) -> bool:
         """Check if ComfyUI is reachable by hitting /history. Retries before giving up,
         since a busy ComfyUI can be briefly slow to respond.
@@ -167,6 +185,10 @@ class ComfyUIClient:
         Verifies the response is ComfyUI's JSON history object. A foreign
         HTTP listener on port 8188 can answer 200 with a non-JSON body; without
         this check it would be mistaken for a running ComfyUI."""
+        # Skipped while our own launch is loading, so the check never holds the port it is about to bind.
+        launching = self._comfyui_process is not None and self._comfyui_process.poll() is None
+        if not launching and self._is_port_unused():
+            return False
         for attempt in range(3):
             try:
                 resp = await self.session.get(f"{self.base_url}/history", timeout=8.0)
@@ -352,7 +374,6 @@ class ComfyUIClient:
         """Wait until port is truly free (no LISTENING or TIME_WAIT sockets).
         Actually tries to bind to verify the port is available, since Windows
         cannot bind to ports with TIME_WAIT connections even after process is killed."""
-        import socket
         if port is None:
             endpoint = urlsplit(self.base_url)
             port = endpoint.port or (443 if endpoint.scheme == "https" else 80)

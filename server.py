@@ -34,7 +34,7 @@ from config import (
 from comfy_client import ComfyUIClient
 from canvas import Canvas, BLEND_MODES
 from session import SessionManager
-from editing import (register_editing_tools, model_profiles, build_generation_workflow,
+from editing import (register_editing_tools, model_profiles, solid_alpha, build_generation_workflow,
                      build_edit_workflow, prepare_image, png_bytes, load_style_references,
                      upload_style_references)
 from prompt_rules import get_prompt_guidance, prepare_prompts, unwrap_prompt, with_prompt_rules
@@ -384,7 +384,7 @@ async def generate_image(prompt: str, model: Literal["krea2", "qwen21", "anima",
         result = await run_workflow(workflow, timeout=timeout or (3600 if model == "minimax_h3" else 1800 if model in ("krea2", "qwen21") else None))
         if not result:
             return [TextContent(text="Generation failed.")]
-        img = Image.open(io.BytesIO(result)).convert("RGBA")
+        img = solid_alpha(Image.open(io.BytesIO(result)).convert("RGBA"))
         canvas = sessions.get(session_id)
         if canvas is None or canvas.width != img.width or canvas.height != img.height:
             canvas = sessions.create(session_id, img.width, img.height, (0, 0, 0, 0))
@@ -967,7 +967,7 @@ async def outpaint_tool(prompt: str, direction: str = "right", amount: int = 256
         result = await run_workflow(workflow, timeout=timeout or 1800)
         if not result:
             return [TextContent(text="Outpaint failed.")]
-        img = Image.open(io.BytesIO(result)).convert("RGBA")
+        img = solid_alpha(Image.open(io.BytesIO(result)).convert("RGBA"))
         if img.size != (target_w, target_h):
             img = img.resize((target_w, target_h), Image.Resampling.LANCZOS)
         if sessions.get(session_id) is not canvas or canvas.undo_stack[-1] is not original_state:
@@ -1287,6 +1287,7 @@ async def batch_generate_tool(jobs: list[dict], export_dir: Optional[str] = None
             base = "".join(c if c.isalnum() or c in "-_." else "_" for c in base)[:60]
             with Image.open(io.BytesIO(data)) as img:
                 img.load()
+                img = solid_alpha(img)
                 if fmt in ("JPG", "JPEG"):
                     img = img.convert("RGB")
                 candidate = base

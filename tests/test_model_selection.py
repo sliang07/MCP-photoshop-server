@@ -60,6 +60,20 @@ class ModelSelectionTests(unittest.IsolatedAsyncioTestCase):
         await server.generate_image("transparent bird", model="qwen21", session_id="alpha")
         self.assertEqual(self.sessions.get("alpha").composite().getpixel((0, 0))[3], 128)
 
+    async def test_near_opaque_qwen_pixels_become_opaque(self):
+        image = Image.new("RGBA", (64, 32), (30, 50, 70, 252))
+        image.putpixel((0, 0), (30, 50, 70, 128))
+        history = {"_cached_file_bytes": png_bytes(image)}
+        with patch.object(server, "run_workflow", AsyncMock(return_value=png_bytes(image))):
+            await server.generate_image("bird", model="qwen21", session_id="solid")
+        layer = self.sessions.get("solid").layers[-1].image
+        self.assertEqual((layer.getpixel((0, 0))[3], layer.getpixel((5, 5))[3]), (128, 255))
+        with tempfile.TemporaryDirectory() as folder, \
+             patch.object(server.comfy, "batch_run_workflows", AsyncMock(return_value=[{"history": history}])):
+            out = await server.batch_generate_tool(jobs=[{"prompt": "bird", "model": "qwen21"}], export_dir=folder)
+            with Image.open(json.loads(out[0].text)["results"][0]["file"]) as saved:
+                self.assertEqual((saved.getpixel((0, 0))[3], saved.getpixel((5, 5))[3]), (128, 255))
+
     async def test_explicit_sampling_settings_and_negative_prompt_survive(self):
         for model in ("krea2", "qwen21", "anima"):
             with self.subTest(model=model):

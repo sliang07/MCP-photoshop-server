@@ -294,6 +294,13 @@ def png_bytes(image):
     return buffer.getvalue()
 
 
+def solid_alpha(image):
+    """Qwen 2.1 decodes opaque areas a few alpha levels short of 255. Round those up; keep real transparency."""
+    if "A" in image.getbands():
+        image.putalpha(image.getchannel("A").point(lambda value: 255 if value >= 240 else value))
+    return image
+
+
 def preview_content(image, max_size=1024):
     if not 64 <= max_size <= 2048:
         raise ValueError("max_size must be between 64 and 2048")
@@ -613,7 +620,7 @@ def register_editing_tools(app, comfy, sessions, run_workflow, gpu_tool=lambda n
         if not result:
             raise RuntimeError("ComfyUI returned no image; the canvas was not modified")
         with Image.open(io.BytesIO(result)) as opened:
-            edited = opened.convert("RGBA")
+            edited = solid_alpha(opened.convert("RGBA"))
         if edited.size != source.size:
             edited = edited.resize(source.size, Image.Resampling.LANCZOS)
         if sessions.get(session_id) is not canvas or canvas.undo_stack[-1] is not original_state:

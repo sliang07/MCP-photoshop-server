@@ -570,7 +570,8 @@ class ComfyUIClient:
                 logger.warning("WebSocket unavailable; using polling: %s", ws_error)
             try:
                 if journal:
-                    journal.write(status="submitting", startup_s=round(time.monotonic()-journal.started,3))
+                    journal.submitted = time.monotonic()
+                    journal.write(status="submitting", startup_s=round(journal.submitted-journal.started,3))
                 prompt_id = await self.submit_workflow(workflow, client_id=client_id)
                 if journal:
                     journal.write(prompt_id=prompt_id,status="running")
@@ -620,9 +621,12 @@ class ComfyUIClient:
                     logger.warning("failed to pre-fetch output file: %s", e)
 
             if journal:
-                journal.write(status="generated" if result else "check", images=joblog.images(result))
+                node_timing = journal.node_timing()
+                journal.write(status="generated" if result else "check", images=joblog.images(result),
+                              node_timing_s=node_timing)
                 if isinstance(result,dict):
                     result["_job_id"]=journal.key
+                    result["_node_timing_s"]=node_timing
             return result
         except BaseException as error:
             if journal:

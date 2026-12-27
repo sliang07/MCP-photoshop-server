@@ -390,6 +390,7 @@ async def image_to_3d(image_path: str, quality: Literal["high", "draft"] = "high
         raise FileNotFoundError("Missing Pixal3D files: " + ", ".join(missing))
     queued_at = time.monotonic()
     async with queue:
+        dequeued = time.monotonic()
         source_hash = core.digest(path)
         name, data, cutout = ("", None, False) if views else await asyncio.to_thread(prepare_image, path.resolve(), background)
         start = time.monotonic()
@@ -407,8 +408,8 @@ async def image_to_3d(image_path: str, quality: Literal["high", "draft"] = "high
                 name = await comfy.upload_image(data, name)
             configure(graph, name, cutout, quality, seed, drop_parts_below)
             history = await comfy.run_workflow_and_wait(graph, timeout=1800)
-            workflow_end = time.monotonic()
             glb, tris = read_result(history, graph["322"]["inputs"]["filename_prefix"])
+            workflow_end = time.monotonic()
         restored = time.monotonic()
         raw = glb
         result = {"glb_path": str(glb), "raw_glb_path": str(raw), "triangles": tris, "quality": quality,
@@ -437,7 +438,10 @@ async def image_to_3d(image_path: str, quality: Literal["high", "draft"] = "high
             except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
                 result["blender_error"] = f"GLB saved, Blender import failed: {exc}"
         key = history.get("_job_id") if isinstance(history,dict) else None
-        timing = dict(pause=getattr(session,"pause_s",0), queue=round(start-queued_at,3), generation=round(workflow_end-start,3),
+        pause = getattr(session, "pause_s", 0)
+        timing = dict(pause=pause, queue=round(dequeued-queued_at,3), prepare=round(start-dequeued,3),
+                      generation=round(max(0, workflow_end-start-pause),3),
+                      nodes=history.get("_node_timing_s") if isinstance(history, dict) else None,
                       restoration=round(restored-workflow_end,3), blender=round(time.monotonic()-restored,3),
                       total=round(time.monotonic()-queued_at,3))
         result.update(job_id=key, timing_s=timing)
@@ -460,6 +464,7 @@ async def image_to_3d(image_path: str, quality: Literal["high", "draft"] = "high
             result["recipe"] = str(glb.with_suffix(".recipe.json"))
         except OSError as error:
             result["recipe_error"] = str(error)
+        checkpoint_start = time.monotonic()
         if save_blend and result.get("blend_path") and os.getenv("STUDIO_CHECKPOINTS","1")!="0":
             try:
                 if core.digest(path) != source_hash:
@@ -469,7 +474,16 @@ async def image_to_3d(image_path: str, quality: Literal["high", "draft"] = "high
                 result.update(revision=registered["revision"], checkpoint=registered["file"])
             except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
                 result["checkpoint_error"]=str(error)
+        result["timing_s"]["checkpoint"] = round(time.monotonic()-checkpoint_start,3)
         result["timing_s"]["total"] = round(time.monotonic()-queued_at,3)
+        recipe["stages"]["checkpoint"] = "checkpoint" in result
+        joblog.update(key, status="partial" if any(k.endswith("_error") for k in result) else "complete",
+                      timing_s=timing, stages=recipe["stages"], revision=result.get("revision"))
+        if "recipe" in result:
+            try:
+                core.atomic(Path(result["recipe"]), recipe)
+            except OSError as error:
+                result["recipe_error"] = str(error)
         return [TextContent(type="text", text=json.dumps(result)), *picture]
 
 

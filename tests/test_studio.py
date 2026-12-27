@@ -83,6 +83,36 @@ class Baseline(unittest.TestCase):
 
 
 class Recovery(unittest.IsolatedAsyncioTestCase):
+    def test_loader_events_and_partial_timing(self):
+        import joblog, studio
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as d, patch.object(studio, "ROOT", Path(d)):
+            job = joblog.Run(
+                {
+                    "1": {"class_type": "VAELoader"},
+                    "2": {"class_type": "KSampler"},
+                    "3": {"class_type": "LoadMoGeModel"},
+                },
+                "test",
+            )
+            job.submitted = 2.5
+            with patch.object(joblog.time, "monotonic", return_value=3) as tick:
+                job.progress(None, None, "1")
+                tick.return_value = 5
+                job.progress(None, None, "2")
+                tick.return_value = 6
+                job.progress(2, 5)
+                self.assertIsNone(job.node_timing()["loader_nodes"])
+                tick.return_value = 12
+                job.progress(None, None, "3")
+                tick.return_value = 13
+                job.progress(None, None, None)
+                report = job.node_timing()
+                self.assertEqual(report["loader_nodes"], 3)
+                self.assertEqual(report["other_nodes"], 7)
+                self.assertEqual(report["submission_to_first_node"], 0.5)
+
     async def test_after_restart(self):
         import joblog, studio
         from unittest.mock import AsyncMock, Mock, patch

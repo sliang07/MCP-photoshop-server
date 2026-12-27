@@ -203,7 +203,7 @@ def register(app, comfy, handoff, convert, run=None):
         seed = secrets.randbits(63) if seed is None else seed
         files = []
         master = prompt_rules.master_health()["generation" if model == "qwen21" else model]
-        async with handoff.scope(max(16000, NEED_MB[model])):
+        async with handoff.scope(max(16000, NEED_MB[model])) as reservation:
             await comfy.start_comfyui()
             profile = editing.model_profiles(await comfy.get_object_info(), "generation")[model]
             if not profile["available"]:
@@ -243,12 +243,17 @@ def register(app, comfy, handoff, convert, run=None):
                 if comfy._comfyui_process is not None:
                     await comfy.free_memory()
                 result += await convert(best["path"], quality="draft", seed=seed)
+            finished = time.monotonic()
+        restored = time.monotonic()
         result.append(
             TextContent(
                 type="text",
                 text=json.dumps(
                     dict(
-                        total_seconds=round(time.monotonic() - start, 2),
+                        total_seconds=round(restored - start, 2),
+                        pause_s=getattr(reservation, "pause_s", 0),
+                        restoration_s=round(restored - finished, 3),
+                        gpu_handoff=getattr(reservation, "report", None),
                         model=model,
                         seed=seed,
                         selected=best["path"] if not best["reject"] else None,

@@ -37,6 +37,10 @@ class Run:
         self.path = s.folder("jobs", self.key) / "job.json"
         self.started = time.monotonic()
         self.last_progress = 0
+        self.node_class = {str(k): v.get("class_type", "") for k, v in graph.items()}
+        self.current_node = self.since = self.first_node = self.submitted = None
+        self.loader_s = self.execution_s = 0.0
+        self.finished = False
         save = next((n for n in graph.values() if n.get("class_type") == "Save3DAdvanced"), None)
         self.data = dict(
             id=self.key,
@@ -59,8 +63,35 @@ class Run:
         self.data.update(**kwargs, updated=time.time(), elapsed_s=round(time.monotonic() - self.started, 3))
         core.atomic(self.path, self.data)
 
+    def node_timing(self):
+        # Node events include overhead. Models may also move to the GPU lazily inside samplers.
+        if self.first_node is None or not self.finished:
+            return {"coverage": "unavailable", "loader_nodes": None, "other_nodes": None}
+        return {
+            "coverage": "websocket node intervals",
+            "loader_nodes": round(self.loader_s, 3),
+            "other_nodes": round(self.execution_s, 3),
+            "submission_to_first_node": round(self.first_node - self.submitted, 3)
+            if self.submitted is not None
+            else None,
+        }
+
     def progress(self, *args):
         now = time.monotonic()
+        if len(args) == 3 and args[:2] == (None, None):
+            if self.current_node is not None:
+                kind = self.node_class.get(self.current_node, "")
+                if "Loader" in kind or (kind.startswith("Load") and "Model" in kind):
+                    self.loader_s += now - self.since
+                else:
+                    self.execution_s += now - self.since
+            if args[2] is None:
+                self.finished = True
+                self.current_node = None
+            else:
+                if self.first_node is None:
+                    self.first_node = now
+                self.current_node, self.since = str(args[2]), now
         if now - self.last_progress >= 1:
             self.last_progress = now
             self.write(progress=list(args))

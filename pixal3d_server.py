@@ -9,6 +9,7 @@ import asset_library
 import studio_requests
 import finishing
 import assembly
+import video_h3
 import sources
 import shutil
 from prompt_rules import master_health
@@ -491,6 +492,7 @@ studio.register(app, run_blender)
 asset_library.register(app, run_blender)
 finishing.register(app, run_blender)
 assembly.register(app, run_blender)
+video_engine = video_h3.register(app, comfy, handoff, queue, OUTPUT, INPUT)
 review.register(app, run_blender)
 critique.register(app, run_blender)
 joblog.register(app, comfy, OUTPUT, read_result, preview_model, rotate_glb, save_project)

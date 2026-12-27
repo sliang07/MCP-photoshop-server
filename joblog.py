@@ -42,12 +42,14 @@ class Run:
         self.loader_s = self.execution_s = 0.0
         self.finished = False
         save = next((n for n in graph.values() if n.get("class_type") == "Save3DAdvanced"), None)
+        film = next((n for n in graph.values() if n.get("class_type") == "SaveVideo"), None)
         self.data = dict(
             id=self.key,
             client_id=client_id,
             batch=BATCH.get(),
             start=time.time(),
-            kind="pixal3d" if save else "image",
+            kind="pixal3d" if save else "video" if film else "image",
+            video_key=Path(film["inputs"].get("filename_prefix", "")).name if film else None,
             prefix=save["inputs"].get("filename_prefix") if save else None,
             graph_hash=hashlib.sha256(json.dumps(graph, sort_keys=True).encode()).hexdigest(),
             seeds={

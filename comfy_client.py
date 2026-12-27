@@ -582,7 +582,7 @@ class ComfyUIClient:
                         result = await self._listen_for_completion(ws, prompt_id, progress_callback, timeout=timeout)
                     except websockets.exceptions.ConnectionClosed:
                         result = await self._wait_via_polling(prompt_id, progress_callback, timeout=timeout)
-                if isinstance(result, dict) and any(n.get("class_type") == "Save3DAdvanced" for n in workflow.values()):
+                if isinstance(result, dict) and any(n.get("class_type") in ("Save3DAdvanced", "SaveVideo") for n in workflow.values()):
                     result["_prompt_id"] = prompt_id
                 success = True
             finally:
@@ -615,7 +615,7 @@ class ComfyUIClient:
                         result["_cached_file_info"] = first_img
                         logger.info("Pre-fetched image: %s (%d bytes)", first_img.get('filename'), len(img_bytes))
 
-                    if not img_files:
+                    if not img_files and not any(n.get("class_type")=="SaveVideo" for n in workflow.values()):
                         logger.warning("no SaveImage outputs found in this workflow.")
                 except Exception as e:
                     logger.warning("failed to pre-fetch output file: %s", e)

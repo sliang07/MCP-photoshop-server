@@ -3,11 +3,11 @@
 import asyncio, json, math, secrets, shutil, subprocess, time
 from pathlib import Path
 from typing import Literal
-from urllib.parse import urlsplit
 from PIL import Image, ImageOps
 import asset_core as core
 import studio as s
 import config
+import video_runtime as runtime
 
 MODELS = {
     "fl2va": "minimax_h3_fl2va_pruned_int8_convrot.safetensors",
@@ -290,6 +290,8 @@ class Engine:
             core.atomic(folder / "job.json", state)
 
         update()
+        stop, rows = asyncio.Event(), []
+        meter = asyncio.create_task(runtime.trace(folder, stop, rows))
         try:
             sources = await asyncio.to_thread(inputs, plan, folder)
             names = {}
@@ -311,30 +313,50 @@ class Engine:
             update(
                 status="validating",
                 job_id=history.get("_job_id"),
+                prompt_id=history.get("_prompt_id"),
                 node_timing_s=history.get("_node_timing_s"),
             )
             output = await asyncio.to_thread(save_result, folder, self.output, plan)
-            update(status="complete", elapsed_s=round(time.monotonic() - start, 2), **output)
+            stop.set()
+            await meter
+            update(
+                status="complete",
+                elapsed_s=round(time.monotonic() - start, 2),
+                vram=runtime.metrics(rows),
+                **output,
+            )
             return {k: v for k, v in state.items() if k not in ("plan", "guide")} | {
                 "steps": plan["steps"],
                 "seed": plan["seed"],
                 "mode": plan["mode"],
             }
         except BaseException as exc:
+            stop.set()
+            await meter
+            oom = any(
+                t in str(exc).lower()
+                for t in ("out of memory", "outofmemoryerror", "cuda error: memory allocation")
+            )
             update(
-                status="check" if state["status"] in ("submitting", "validating") else "failed",
+                status="oom"
+                if oom
+                else "check"
+                if state["status"] in ("submitting", "validating")
+                else "failed",
                 failure=type(exc).__name__,
+                vram=runtime.metrics(rows),
+                advice="Offer a smaller draft with permission."
+                if oom
+                else "Check video_job before retrying.",
             )
             if isinstance(exc, Exception):
                 raise RuntimeError(f"Video {key}: {str(exc)[:650]}") from exc
             raise
 
     async def generate(self, plan):
-        if urlsplit(self.client.base_url).hostname not in ("127.0.0.1", "localhost", "::1"):
-            raise ValueError("Local ComfyUI required")
-        async with self.queue, self.handoff.scope(29000):
-            await self.client.start_comfyui()
-            return await self.shot(plan)
+        async with runtime.reservation(self) as stats:
+            data = await self.shot(plan)
+        return runtime.record_stats(data, stats)
 
 
 def register(app, client, handoff, queue, output, input_dir):
@@ -403,4 +425,5 @@ def register(app, client, handoff, queue, output, input_dir):
             final_steps=20,
         )
 
+    runtime.register(app, engine)
     return engine

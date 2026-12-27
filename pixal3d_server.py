@@ -1,5 +1,7 @@
 """Claude Code's local Pixal3D tools. Reuse the Photoshop server's ComfyUI and GPU lifecycle."""
 import asyncio
+import asset_core as core
+from prompt_rules import master_health
 import base64
 import hashlib
 import io
@@ -85,9 +87,15 @@ def missing_files(graph):
 def pixal3d_status() -> dict:
     """Check installed Pixal3D files, output location and Blender without starting a GPU job."""
     missing = missing_files(load_graph())
-    return {"ready": not missing, "missing_files": missing, "blender_available": BLENDER.is_file(),
+    return {"ready": not missing, "prompt_sources": master_health(), "missing_files": missing, "blender_available": BLENDER.is_file(),
             "output_folder": str(OUTPUT / DEST), "example_image": str(INPUT / "viking_wolf_rune_axe.png"),
             "quality": {"high": "1536 shape, 4K textures", "draft": "1024 shape, 2K textures"}}
+
+
+@app.tool()
+def live_import_code(glb_path: str) -> dict:
+    """Prepare safe bpy code. Pass it unchanged to Blender execute_blender_code with the user's own prompt. Reuses an exact tagged import."""
+    return {"code": core.import_code(glb_path)}
 
 
 def prepare_image(path, background):
@@ -170,7 +178,7 @@ def save_project(glb):
     code = """
 import bpy, sys
 bpy.ops.wm.read_factory_settings(use_empty=True)
-bpy.ops.import_scene.gltf(filepath=sys.argv[-2], import_pack_images=True, merge_vertices=True)
+""" + core.import_code(glb) + """
 mesh = next(o for o in bpy.context.scene.objects if o.type == 'MESH')
 assert mesh.data.uv_layers and mesh.data.materials and mesh.data.polygons
 for image in bpy.data.images:
@@ -214,7 +222,7 @@ from collections import Counter
 from mathutils import Vector
 glb, folder, level = sys.argv[-3:]
 bpy.ops.wm.read_factory_settings(use_empty=True)
-bpy.ops.import_scene.gltf(filepath=glb, merge_vertices=True)
+bpy.ops.import_scene.gltf(filepath=glb, merge_vertices=True, import_pack_images=True)
 scene = bpy.context.scene
 obj = next(o for o in scene.objects if o.type == 'MESH')
 root = list(range(len(obj.data.vertices)))
@@ -269,7 +277,8 @@ if level == 'True':
             bpy.context.view_layer.update()
             report['degrees'] = round(math.degrees(turn.angle), 1)
             report['rotation'] = [turn.x, turn.z, -turn.y, turn.w]   # Blender's Z up to glTF's Y up
-print('PIXAL3D_REPORT ' + json.dumps(report))
+with open(os.path.join(folder, 'metrics.json'), 'w') as report_file:
+    json.dump(report, report_file)
 corners = [obj.matrix_world @ v.co for v in obj.data.vertices]
 low, high = (Vector([pick(c[i] for c in corners) for i in range(3)]) for pick in (min, max))
 data = bpy.data.cameras.new('preview')
@@ -300,6 +309,9 @@ for name, angle in (('front', -90), ('right', 0), ('back', 90), ('left', 180)):
             sheet.paste(view, corner, view)
             draw.text((corner[0] + 12, corner[1] + 8), name, (40, 40, 40), ImageFont.load_default(22))
         sheet.save(preview, quality=88)
+        metrics = Path(folder, "metrics.json")
+        if metrics.exists():
+            return preview, json.loads(metrics.read_text("utf-8"))
     line = next((line for line in output.splitlines() if line.startswith("PIXAL3D_REPORT ")), None)
     if line is None:
         raise RuntimeError(output[-600:])

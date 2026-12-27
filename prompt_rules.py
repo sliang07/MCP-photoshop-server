@@ -197,6 +197,19 @@ def model_prompt_rules(model, task):
     return rules
 
 
+def master_health():
+    result = {}
+    for key, name in {**MASTER_FILES, **QWEN_MASTER_FILES}.items():
+        path = Path(MASTER_PROMPT_DIR, name).resolve()
+        try:
+            data = path.read_bytes()
+            warning = "Example or empty prompt" if not data.strip() or data.startswith(b"Example slot") else None
+            result[key] = dict(path=str(path), sha256=hashlib.sha256(data).hexdigest(), warning=warning)
+        except OSError as error:
+            result[key] = dict(path=str(path), warning=str(error))
+    return result
+
+
 def get_prompt_guidance(model, task):
     if model not in MODEL_RULES or task not in TASK_RULES:
         raise ValueError("Choose model krea2/qwen21/anima/minimax_h3 and task generation/editing/outpaint")
@@ -211,6 +224,8 @@ def get_prompt_guidance(model, task):
     except OSError as error:
         raise ValueError(f"Cannot read master prompt {path}. Check MASTER_PROMPT_DIR: {error}") from error
     source = {"path": str(path), "sha256": hashlib.sha256(raw).hexdigest(), "text": raw.decode("utf-8-sig")}
+    if not raw.strip() or raw.startswith(b"Example slot"):
+        source["warning"] = "Example or empty master. Check MASTER_PROMPT_DIR."
     return {"model": model, "task": task, "rules": [COMMON_RULES, TASK_RULES[task], model_prompt_rules(model, task)],
             "sources": [source],
             "scope": "Image authoring only. H3 director/formatter, music/audio masters, backups and historical reviews do not define Photoshop still-image prompts. Sampling uses the active MCP presets, not unrelated master-file recipes."}

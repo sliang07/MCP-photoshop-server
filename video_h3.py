@@ -8,6 +8,7 @@ import asset_core as core
 import studio as s
 import config
 import video_runtime as runtime
+import video_batch
 
 MODELS = {
     "fl2va": "minimax_h3_fl2va_pruned_int8_convrot.safetensors",
@@ -278,8 +279,8 @@ class Engine:
             Path(input_dir),
         )
 
-    async def shot(self, plan):
-        key = s.uid()
+    async def shot(self, plan, key=None):
+        key = key or s.uid()
         folder = spec(key)
         folder.mkdir(parents=True)
         start = time.monotonic()
@@ -426,4 +427,5 @@ def register(app, client, handoff, queue, output, input_dir):
         )
 
     runtime.register(app, engine)
+    video_batch.register(app, engine)
     return engine

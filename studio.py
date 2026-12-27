@@ -102,7 +102,33 @@ def promote(revision):
     return data
 
 
+def source(path="", revision="", scene="", target=""):
+    if revision:
+        if path:
+            raise ValueError("Supply a revision or path separately")
+        info = record(revision)
+        return dict(path=info["file"], scene=info["scene"], target=info["target"])
+    return dict(path=str(core.local(path)), scene=scene, target=target)
+
+
+def measure(run, src, **kwargs):
+    sha = core.digest(src["path"])
+    report = core.blender(run, "inspect", **src, **kwargs)
+    return dict(report, file=src["path"], sha256=sha)
+
+
 def register(app, run):
+    from mcp.types import ToolAnnotations
+
+    @app.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False))
+    def inspect_asset(path: str = "", revision: str = "", scene: str = "", target: str = "",
+                      purpose: Literal["display", "game", "rigged"] = "display",
+                      height_m: float | None = None, reference_dimensions: list[float] | None = None,
+                      intersections: bool = False) -> dict:
+        """Inspect trusted local GLB or Blender file, or a revision. For mixed files specify scene and target name/ID or * for all meshes. Counts are evidence, never repair instructions."""
+        return measure(run, source(path, revision, scene, target), purpose=purpose, height_m=height_m,
+                       reference_dimensions=reference_dimensions, intersections=intersections)
+
     @app.tool()
     def asset_revision(action: Literal["checkpoint", "restore", "accept", "show", "history"],
                        revision: str = "", path: str = "", target: str = "", scene: str = "",

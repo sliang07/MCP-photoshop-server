@@ -65,6 +65,7 @@ def checkpoint(path, scene, target, asset, revision, output, operation):
 def dispatch(filename):
     path = Path(filename)
     req = json.loads(path.read_text("utf-8"))
-    handlers = {"checkpoint": checkpoint}
+    from blender_inspect import inspect_asset
+    handlers = {"checkpoint": checkpoint, "inspect": inspect_asset}
     result = handlers[req["action"]](**req["params"])
     core.atomic(path.with_name("response.json"), result)

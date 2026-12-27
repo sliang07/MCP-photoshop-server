@@ -5,6 +5,7 @@ import studio
 import review
 import critique
 import joblog
+import asset_library
 import sources
 import shutil
 from prompt_rules import master_health
@@ -441,7 +442,7 @@ async def image_to_3d(image_path: str, quality: Literal["high", "draft"] = "high
                       **{k:v for k,v in result.items() if k.endswith("_path") or k=="timing_s"})
         recipe = dict(result, source=str(path), source_hash=source_hash, model="Pixal3D",
                       graph_hash=hashlib.sha256(json.dumps(graph, sort_keys=True).encode()).hexdigest(),
-                      graph_file_hash=core.digest(graph_file), views=extra_views,
+                      graph_file_hash=core.digest(graph_file), views=extra_views, level_requested=level,
                       view_hashes={k: hashlib.sha256(v[1]).hexdigest() for k,v in views.items()},
                       view_nodes={k:v[0] for k,v in views.items()}, fov=fov if views else None,
                       seed_offset=seed, drop_parts_below=drop_parts_below,
@@ -470,6 +471,7 @@ async def image_to_3d(image_path: str, quality: Literal["high", "draft"] = "high
 
 
 studio.register(app, run_blender)
+asset_library.register(app, run_blender)
 review.register(app, run_blender)
 critique.register(app, run_blender)
 joblog.register(app, comfy, OUTPUT, read_result, preview_model, rotate_glb, save_project)

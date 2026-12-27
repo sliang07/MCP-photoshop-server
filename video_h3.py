@@ -442,4 +442,7 @@ def register(app, client, handoff, queue, output, input_dir):
     runtime.register(app, engine)
     video_batch.register(app, engine)
     video_review.register(app, engine)
+    import video_story
+
+    video_story.register(app, engine)
     return engine

@@ -51,7 +51,7 @@ def report(info):
     return result
 
 
-async def execute(engine, info, adapt=None):
+async def execute(engine, info, adapt=None, limit=0):
     from video_h3 import spec
 
     directory = s.folder("shot_lists", info["key"])
@@ -81,7 +81,7 @@ async def execute(engine, info, adapt=None):
         save(info)
         async with rt.reservation(engine) as stats:
             prev = None
-            for index in pending:
+            for index in pending[:limit] if limit else pending:
                 row = info["shots"][index]
                 plan = row["plan"]
                 if adapt:
@@ -98,7 +98,8 @@ async def execute(engine, info, adapt=None):
                 row.update(status="complete", result=data)
                 save(info)
                 prev = plan["model"]
-        info.update(status="complete", reservation=stats)
+        info.setdefault("reservations", []).append(stats)
+        info.update(status="paused" if limit and len(pending) > limit else "complete", reservation=stats)
         save(info)
         return info
     except BaseException as exc:

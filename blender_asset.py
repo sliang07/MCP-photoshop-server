@@ -66,6 +66,7 @@ def dispatch(filename):
     path = Path(filename)
     req = json.loads(path.read_text("utf-8"))
     from blender_inspect import inspect_asset
-    handlers = {"checkpoint": checkpoint, "inspect": inspect_asset}
+    from blender_views import views
+    handlers = {"checkpoint": checkpoint, "inspect": inspect_asset, "views": views}
     result = handlers[req["action"]](**req["params"])
     core.atomic(path.with_name("response.json"), result)

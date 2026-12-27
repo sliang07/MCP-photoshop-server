@@ -2,6 +2,7 @@
 import asyncio
 import asset_core as core
 import studio
+import review
 import shutil
 from prompt_rules import master_health
 import base64
@@ -410,6 +411,7 @@ async def image_to_3d(image_path: str, quality: Literal["high", "draft"] = "high
 
 
 studio.register(app, run_blender)
+review.register(app, run_blender)
 
 
 if __name__ == "__main__":

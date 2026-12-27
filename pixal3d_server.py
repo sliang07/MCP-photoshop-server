@@ -114,9 +114,10 @@ def prepare_image(path, background):
     return "pixal3d_" + hashlib.sha256(data).hexdigest()[:20] + ".png", data, cutout
 
 
-def configure(graph, name, cutout, quality, seed):
+def configure(graph, name, cutout, quality, seed, drop_parts_below=3):
     graph["122"]["inputs"]["image"] = name
     graph["248"]["inputs"]["switch"] = cutout
+    graph["241"]["inputs"]["drop_small_components"] = drop_parts_below / 100
     if quality == "draft":
         graph["94"]["inputs"]["target_resolution"] = 1024
         graph["241"]["inputs"].update({"resolution": 512, "sign_mode.drop_inverted_components": False})
@@ -183,15 +184,37 @@ bpy.ops.wm.save_as_mainfile(filepath=sys.argv[-1], compress=True)
     return blend
 
 
-def preview_model(glb):
-    """Save one picture of the model from four sides. Return its path and the faces in each separate part."""
+def rotate_glb(glb, rotation):
+    """Set the rotation of the model's only node. The mesh and textures stay byte for byte the same."""
+    data = glb.read_bytes()
+    size = struct.unpack_from("<I", data, 12)[0]
+    doc = json.loads(data[20:20 + size])
+    if doc["nodes"] != [{"mesh": 0}]:
+        raise ValueError("Unexpected GLB layout, so the model was not leveled.")
+    doc["nodes"][0]["rotation"] = rotation
+    text = json.dumps(doc, separators=(",", ":")).encode()
+    text += b" " * (-len(text) % 4)
+    rest = data[20 + size:]
+    leveled = glb.with_suffix(".tmp")
+    leveled.write_bytes(struct.pack("<4s4I", b"glTF", 2, 20 + len(text) + len(rest), len(text), 0x4E4F534A)
+                        + text + rest)
+    leveled.replace(glb)
+
+
+def preview_model(glb, level):
+    """Save one picture of the model from four sides, standing level if asked and possible.
+    Return its path and Blender's report: faces per separate part, and any leveling turn."""
     # Merging matters: a GLB splits vertices at texture seams, which would count as thousands of parts.
+    # Leveling looks for the flat base in the convex hull, which is the surface the model would rest on.
+    # A base under 5% of the hull is no real base (the example axe has 0.4%, helmets 8% and up).
     code = """
-import bpy, json, math, os, sys
+import bmesh, bpy, json, math, os, sys
+import numpy as np
 from collections import Counter
 from mathutils import Vector
+glb, folder, level = sys.argv[-3:]
 bpy.ops.wm.read_factory_settings(use_empty=True)
-bpy.ops.import_scene.gltf(filepath=sys.argv[-2], merge_vertices=True)
+bpy.ops.import_scene.gltf(filepath=glb, merge_vertices=True)
 scene = bpy.context.scene
 obj = next(o for o in scene.objects if o.type == 'MESH')
 root = list(range(len(obj.data.vertices)))
@@ -203,9 +226,51 @@ def find(i):
 for edge in obj.data.edges:
     a, b = edge.vertices
     root[find(a)] = find(b)
-parts = Counter(find(face.vertices[0]) for face in obj.data.polygons)
-print('PIXAL3D_PARTS ' + json.dumps(sorted(parts.values(), reverse=True)))
-corners = [obj.matrix_world @ Vector(c) for c in obj.bound_box]
+faces = obj.data.polygons
+owner = np.array([find(face.vertices[0]) for face in faces])
+parts = Counter(owner.tolist())
+report = {'faces': sorted(parts.values(), reverse=True)}
+def measure(name):
+    values = np.empty(len(faces) * 3, np.float32)
+    faces.foreach_get(name, values)
+    return (values.reshape(-1, 3) @ np.array(obj.matrix_world.to_3x3()).T)[owner == biggest]
+if level == 'True':
+    biggest = max(parts, key=parts.get)
+    normals, centers = measure('normal'), measure('center')
+    areas = np.array([face.area for face in faces])[owner == biggest]
+    hull = bmesh.new()
+    for center in centers:
+        hull.verts.new(center)
+    bmesh.ops.convex_hull(hull, input=hull.verts)
+    hull.normal_update()
+    middle = Vector(centers.mean(axis=0))
+    sides = np.array([f.normal if f.normal.dot(f.calc_center_median() - middle) > 0 else -f.normal
+                      for f in hull.faces])
+    sizes = np.array([f.calc_area() for f in hull.faces])
+    close = math.cos(math.radians(5))
+    largest, base = 0, None
+    for side in sides[sides[:, 2] < -math.cos(math.radians(25))]:
+        flat = sides @ side > close
+        if sizes[flat].sum() > largest:
+            largest, base = sizes[flat].sum(), sizes[flat] @ sides[flat]
+    if largest >= 0.05 * sizes.sum():
+        # Small bits sticking out below tip the hull, so settle on the real surface around it.
+        base /= np.linalg.norm(base)
+        depth = centers @ base
+        low = depth > depth.max() - 0.1 * np.ptp(depth)
+        for _ in range(10):
+            flat = low & (normals @ base > close)
+            if flat.any():
+                base = areas[flat] @ normals[flat]
+                base /= np.linalg.norm(base)
+        turn = Vector(base).rotation_difference(Vector((0, 0, -1)))
+        if math.degrees(turn.angle) >= 0.5:
+            obj.matrix_world = turn.to_matrix().to_4x4() @ obj.matrix_world
+            bpy.context.view_layer.update()
+            report['degrees'] = round(math.degrees(turn.angle), 1)
+            report['rotation'] = [turn.x, turn.z, -turn.y, turn.w]   # Blender's Z up to glTF's Y up
+print('PIXAL3D_REPORT ' + json.dumps(report))
+corners = [obj.matrix_world @ v.co for v in obj.data.vertices]
 low, high = (Vector([pick(c[i] for c in corners) for i in range(3)]) for pick in (min, max))
 data = bpy.data.cameras.new('preview')
 data.type, data.ortho_scale = 'ORTHO', max(high - low) * 1.08
@@ -220,12 +285,12 @@ for name, angle in (('front', -90), ('right', 0), ('back', 90), ('left', 180)):
     side = Vector((math.cos(math.radians(angle)), math.sin(math.radians(angle)), 0))
     camera.location = (low + high) / 2 + side * 10
     camera.rotation_euler = (-side).to_track_quat('-Z', 'Y').to_euler()
-    scene.render.filepath = os.path.join(sys.argv[-1], name + '.png')
+    scene.render.filepath = os.path.join(folder, name + '.png')
     bpy.ops.render.render(write_still=True)
 """
     preview = glb.with_name(glb.stem + "_preview.jpg")
     with tempfile.TemporaryDirectory() as folder:
-        output = run_blender(code, glb, folder)
+        output = run_blender(code, glb, folder, level)
         sheet = Image.new("RGB", (1024, 1024), (225, 225, 225))
         draw = ImageDraw.Draw(sheet)
         for i, name in enumerate(("front", "right", "back", "left")):
@@ -235,7 +300,7 @@ for name, angle in (('front', -90), ('right', 0), ('back', 90), ('left', 180)):
             sheet.paste(view, corner, view)
             draw.text((corner[0] + 12, corner[1] + 8), name, (40, 40, 40), ImageFont.load_default(22))
         sheet.save(preview, quality=88)
-    line = next((line for line in output.splitlines() if line.startswith("PIXAL3D_PARTS ")), None)
+    line = next((line for line in output.splitlines() if line.startswith("PIXAL3D_REPORT ")), None)
     if line is None:
         raise RuntimeError(output[-600:])
     return preview, json.loads(line.split(" ", 1)[1])
@@ -253,13 +318,16 @@ def describe_parts(faces):
 @app.tool(annotations=ToolAnnotations(destructiveHint=False, openWorldHint=False))
 async def image_to_3d(image_path: str, quality: Literal["high", "draft"] = "high",
                       background: Literal["auto", "remove", "alpha"] = "auto",
-                      save_blend: bool = False, seed: int | None = None):
+                      save_blend: bool = False, seed: int | None = None, level: bool = True,
+                      drop_parts_below: float = 3):
     """Generate a textured GLB mesh from one local image using Pixal3D in ComfyUI.
     Supply an absolute Windows path. High uses 4K textures, draft uses 2K.
     Auto keeps the transparency of a real cut-out and removes the background of anything else.
     Returns a picture of the model from four sides. Look at it for a leftover backdrop, holes, broken
     or floating pieces, and tell the user what you see. Set save_blend for a separate
     packed Blender project without changing an open scene. A different seed varies the result.
+    level turns a model with a clear flat base upright. drop_parts_below removes loose pieces smaller
+    than this percentage of the main one (0 to 50). Lower it, or use 0, if a small separate part goes missing.
     Wait several minutes for the returned paths. Uses the same GPU handoff settings as Photoshop.
     """
     if urlsplit(COMFYUI_URL).hostname not in ("127.0.0.1", "localhost", "::1"):
@@ -267,6 +335,8 @@ async def image_to_3d(image_path: str, quality: Literal["high", "draft"] = "high
     path = Path(image_path).expanduser()
     if not path.is_absolute() or str(path).startswith("\\\\"):
         raise ValueError("Supply an absolute local image path.")
+    if not 0 <= drop_parts_below <= 50:
+        raise ValueError("drop_parts_below must be between 0 and 50 percent.")
     if save_blend and not BLENDER.is_file():
         raise FileNotFoundError("Blender is missing. Check PIXAL3D_BLENDER or set save_blend=false.")
     graph = load_graph()
@@ -279,26 +349,29 @@ async def image_to_3d(image_path: str, quality: Literal["high", "draft"] = "high
         async with handoff.scope(20000 if quality == "high" else 16000) as session:
             if data is not None:
                 name = await comfy.upload_image(data, name)
-            configure(graph, name, cutout, quality, seed)
+            configure(graph, name, cutout, quality, seed, drop_parts_below)
             history = await comfy.run_workflow_and_wait(graph, timeout=1800)
             glb, tris = read_result(history, graph["322"]["inputs"]["filename_prefix"])
         result = {"glb_path": str(glb), "triangles": tris, "quality": quality,
                   "background": "remove" if cutout else "alpha", "elapsed_seconds": round(time.monotonic()-start, 1)}
         if session and session.report:
             result["gpu_handoff"] = session.report
+        picture = []
+        try:
+            preview, report = await asyncio.to_thread(preview_model, glb, level)
+            if "rotation" in report:
+                await asyncio.to_thread(rotate_glb, glb, report["rotation"])
+                result["leveled_degrees"] = report["degrees"]
+            result.update(preview_path=str(preview), **describe_parts(report["faces"]))
+            picture = [ImageContent(type="image", mimeType="image/jpeg",
+                                    data=base64.b64encode(preview.read_bytes()).decode("ascii"))]
+        except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
+            result["preview_error"] = f"GLB saved, preview or leveling failed: {exc}"
         if save_blend:
             try:
                 result["blend_path"] = str(await asyncio.to_thread(save_project, glb))
             except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
                 result["blender_error"] = f"GLB saved, Blender import failed: {exc}"
-        picture = []
-        try:
-            preview, faces = await asyncio.to_thread(preview_model, glb)
-            result.update(preview_path=str(preview), **describe_parts(faces))
-            picture = [ImageContent(type="image", mimeType="image/jpeg",
-                                    data=base64.b64encode(preview.read_bytes()).decode("ascii"))]
-        except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
-            result["preview_error"] = f"GLB saved, preview failed: {exc}"
         return [TextContent(type="text", text=json.dumps(result)), *picture]
 
 

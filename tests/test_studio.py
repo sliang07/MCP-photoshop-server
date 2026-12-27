@@ -30,3 +30,20 @@ class Baseline(unittest.TestCase):
             self.assertIn(core.digest(p), code)
             with self.assertRaises(ValueError):
                 core.local("relative.glb")
+
+    def test_interrupted_save(self):
+        import studio
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as root, patch.object(studio, "ROOT", Path(root)):
+            p = Path(root, 'src.glb')
+            p.write_bytes(b"original")
+            def interrupt(*args):
+                raise RuntimeError("unexpected shutdown")
+            with self.assertRaises(RuntimeError):
+                studio.save_revision(interrupt, p)
+            [failure] = Path(root).glob("revisions/*/revision.json")
+            self.assertEqual(studio.read(failure)["state"], "failed")
+            self.assertFalse(list(Path(root).rglob("best.json")))
+            self.assertEqual(p.read_bytes(), b"original")
+            with self.assertRaises(ValueError):
+                studio.promote(failure.parent.name)

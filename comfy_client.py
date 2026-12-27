@@ -567,6 +567,8 @@ class ComfyUIClient:
                         result = await self._listen_for_completion(ws, prompt_id, progress_callback, timeout=timeout)
                     except websockets.exceptions.ConnectionClosed:
                         result = await self._wait_via_polling(prompt_id, progress_callback, timeout=timeout)
+                if isinstance(result, dict) and any(n.get("class_type") == "Save3DAdvanced" for n in workflow.values()):
+                    result["_prompt_id"] = prompt_id
                 success = True
             finally:
                 if ws is not None:

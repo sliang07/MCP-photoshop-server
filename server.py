@@ -377,6 +377,7 @@ async def generate_image(prompt: str, model: Literal["krea2", "qwen21", "anima",
         prompt, negative_prompt, adjustments = prepare_prompts(
             model, profile["model"], prompt, negative_prompt, profile["default_cfg"] if cfg is None else cfg)
         style_files = await upload_style_references(comfy, profile, style_images)
+        seed = secrets.randbits(63) if seed is None else seed
         workflow = build_generation_workflow(model, profile, prompt, negative_prompt,
                                              width, height, steps, cfg, seed, style_files, style_strength)
         if model == "minimax_h3" and cfg is not None and cfg != 1.0:
@@ -390,7 +391,7 @@ async def generate_image(prompt: str, model: Literal["krea2", "qwen21", "anima",
             canvas = sessions.create(session_id, img.width, img.height, (0, 0, 0, 0))
         idx = canvas.add_layer(name=f"Generated: {prompt[:30]}", image=img)
         style = f", {len(style_files)} style reference(s) at strength {style_strength}" if style_files else ""
-        content = [TextContent(text=f"Generated image ({img.width}x{img.height}) as layer {idx}. Model: {model}{style}")]
+        content = [TextContent(text=f"Generated image ({img.width}x{img.height}) as layer {idx}. Model: {model}{style}, seed: {seed}")]
         if adjustments:
             content.append(TextContent(text=json.dumps({"prompt_adjustments": adjustments,
                            "effective_prompt": prompt, "negative_prompt": negative_prompt}, ensure_ascii=False)))

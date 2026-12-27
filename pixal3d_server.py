@@ -1,6 +1,8 @@
 """Claude Code's local Pixal3D tools. Reuse the Photoshop server's ComfyUI and GPU lifecycle."""
 import asyncio
 import asset_core as core
+import studio
+import shutil
 from prompt_rules import master_health
 import base64
 import hashlib
@@ -364,7 +366,8 @@ async def image_to_3d(image_path: str, quality: Literal["high", "draft"] = "high
             configure(graph, name, cutout, quality, seed, drop_parts_below)
             history = await comfy.run_workflow_and_wait(graph, timeout=1800)
             glb, tris = read_result(history, graph["322"]["inputs"]["filename_prefix"])
-        result = {"glb_path": str(glb), "triangles": tris, "quality": quality,
+        raw = glb
+        result = {"glb_path": str(glb), "raw_glb_path": str(raw), "triangles": tris, "quality": quality,
                   "background": "remove" if cutout else "alpha", "elapsed_seconds": round(time.monotonic()-start, 1)}
         if session and session.report:
             result["gpu_handoff"] = session.report
@@ -372,7 +375,12 @@ async def image_to_3d(image_path: str, quality: Literal["high", "draft"] = "high
         try:
             preview, report = await asyncio.to_thread(preview_model, glb, level)
             if "rotation" in report:
-                await asyncio.to_thread(rotate_glb, glb, report["rotation"])
+                derived = raw.with_name(raw.stem + "_leveled.glb")
+                with raw.open("rb") as src, derived.open("xb") as dst:
+                    shutil.copyfileobj(src, dst)
+                await asyncio.to_thread(rotate_glb, derived, report["rotation"])
+                glb = derived
+                result.update(glb_path=str(glb), rotation=report["rotation"])
                 result["leveled_degrees"] = report["degrees"]
             result.update(preview_path=str(preview), **describe_parts(report["faces"]))
             picture = [ImageContent(type="image", mimeType="image/jpeg",
@@ -384,7 +392,24 @@ async def image_to_3d(image_path: str, quality: Literal["high", "draft"] = "high
                 result["blend_path"] = str(await asyncio.to_thread(save_project, glb))
             except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
                 result["blender_error"] = f"GLB saved, Blender import failed: {exc}"
+        recipe = dict(result, source=str(path), source_hash=core.digest(path), model="Pixal3D",
+                      graph_hash=hashlib.sha256(json.dumps(graph, sort_keys=True).encode()).hexdigest(),
+                      graph_file_hash=core.digest(GRAPH), seed_offset=seed, drop_parts_below=drop_parts_below,
+                      smooth_iters=graph["241"]["inputs"]["smooth_iters"],
+                      seeds={k:v["inputs"]["seed"] for k,v in graph.items() if v["class_type"]=="KSampler"},
+                      prompt_id=history.get("_prompt_id") if isinstance(history,dict) else None,
+                      importer=dict(merge_vertices=True, import_pack_images=True),
+                      stages=dict(generation="done", preview="preview_path" in result,
+                                  leveling="rotation" in result, blender="blend_path" in result))
+        try:
+            core.atomic(glb.with_suffix(".recipe.json"), recipe)
+            result["recipe"] = str(glb.with_suffix(".recipe.json"))
+        except OSError as error:
+            result["recipe_error"] = str(error)
         return [TextContent(type="text", text=json.dumps(result)), *picture]
+
+
+studio.register(app, run_blender)
 
 
 if __name__ == "__main__":

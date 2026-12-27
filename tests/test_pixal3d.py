@@ -120,6 +120,7 @@ class Pixal3DTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_external_image_to_draft(self):
         fake_glb = self.root / "output.glb"
+        fake_glb.write_bytes(b"raw")
         picture = self.root / "output_preview.jpg"
         picture.write_bytes(b"jpeg")
         with patch.object(pix, "missing_files", return_value=[]), \
@@ -135,7 +136,9 @@ class Pixal3DTests(unittest.IsolatedAsyncioTestCase):
             turn = {"faces": [12], "degrees": 7.9, "rotation": [0.07, 0, 0, 0.998]}
             preview.return_value = (picture, turn)
             level = await pix.image_to_3d(str(self.source), quality="draft", seed=5, drop_parts_below=0)
-            rotate.assert_called_once_with(fake_glb, turn["rotation"])
+            rotate.assert_called_once_with(self.root / "output_leveled.glb", turn["rotation"])
+            self.assertEqual(fake_glb.read_bytes(), b"raw")
+            self.assertTrue((self.root / "output_leveled.recipe.json").exists())
             self.assertEqual(json.loads(level[0].text)["leveled_degrees"], 7.9)
             self.assertEqual(run.await_args.args[0]["241"]["inputs"]["drop_small_components"], 0)
             preview.side_effect = RuntimeError("no graphics driver")

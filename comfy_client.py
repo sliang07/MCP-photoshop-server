@@ -620,7 +620,7 @@ class ComfyUIClient:
                     logger.warning("failed to pre-fetch output file: %s", e)
 
             if journal:
-                journal.write(status="generated" if result else "check")
+                journal.write(status="generated" if result else "check", images=joblog.images(result))
                 if isinstance(result,dict):
                     result["_job_id"]=journal.key
             return result
@@ -774,6 +774,8 @@ class ComfyUIClient:
         ws_url = f"{self.base_url.replace('http', 'ws')}/ws?clientId={client_id}"
 
         results = [{"history": None, "error": None} for _ in range(n)]
+        import joblog
+        logs = [joblog.Run(wf, client_id) for wf in workflows] if self.studio_jobs and joblog.enabled() else []
         prompt_ids = [None] * n
         ws = None
 
@@ -788,8 +790,14 @@ class ComfyUIClient:
             # Queue the entire batch up front.
             for i, wf in enumerate(workflows):
                 try:
+                    if logs:
+                        logs[i].write(status="submitting")
                     prompt_ids[i] = await self.submit_workflow(wf, client_id=client_id)
+                    if logs:
+                        logs[i].write(status="running",prompt_id=prompt_ids[i])
                 except Exception as e:
+                    if logs:
+                        logs[i].failure(e)
                     logger.error("batch job %d failed to submit: %s", i, e)
                     results[i]["error"] = f"submission failed: {e}"
 
@@ -850,6 +858,12 @@ class ComfyUIClient:
                                 logger.info("batch pre-fetch job %d: %s", i, first_img.get("filename"))
                         except Exception as e:
                             logger.warning("failed to pre-fetch batch output for job %d: %s", i, e)
+            for log, info in zip(logs, results):
+                info["job_id"] = log.key
+                if info["history"]:
+                    log.write(status="generated", images=joblog.images(info["history"]))
+                elif info["error"]:
+                    log.failure(RuntimeError(info["error"]))
             return results
         finally:
             if ws is not None:

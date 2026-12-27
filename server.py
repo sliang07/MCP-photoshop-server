@@ -1353,8 +1353,8 @@ async def submit_generation_job(jobs: list[dict], export_dir: Optional[str] = No
     """Submit a generation job for asynchronous processing.
 
     Jobs are processed one image at a time; each image is exported before the next begins.
-    Lifecycle: process-local; survives HTTP client disconnect only while the MCP server keeps running;
-    restart/closed stdio process loses job state/worker; exported files persist.
+    Workers stop when the server closes. Query the job ID after restart for saved status and outputs.
+    Check unfinished prompt IDs with recover_job before generating again.
     Cancellation is graceful: current image finishes and exports; remaining images skipped, no Comfy interrupt.
 
     Supported job fields: prompt (required), model ('krea2' aesthetic-first / 'qwen21' detail, typography, alpha / 'anima' anime / 'minimax_h3' experimental stills), width, height, steps, cfg, seed, negative_prompt, filename.

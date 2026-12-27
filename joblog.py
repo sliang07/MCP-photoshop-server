@@ -15,6 +15,13 @@ import studio as s
 BATCH = ContextVar("batch",default=None)
 
 
+def images(history):
+    if not isinstance(history,dict):
+        return []
+    return [dict(filename=i.get("filename"),subfolder=i.get("subfolder"),type=i.get("type"))
+            for node in history.get("outputs",{}).values() for i in node.get("images",[]) if isinstance(i,dict)]
+
+
 def enabled():
     return os.getenv("STUDIO_JOBS","1")!="0"
 
@@ -80,8 +87,7 @@ async def reconcile(client,key,output,read_result):
                     glb,tris=read_result(history,prefix)
                     result=dict(status="generated",raw_glb_path=str(glb),triangles=tris)
                 else:
-                    result=dict(status="generated",images=[i["filename"] for node in history.get("outputs",{}).values()
-                                 for i in node.get("images",[])])
+                    result=dict(status="generated",images=images(history))
         except (OSError,TimeoutError,httpx.HTTPError):
             pass
     if not result:
@@ -89,8 +95,14 @@ async def reconcile(client,key,output,read_result):
             queue=await client.get_queue_status()
             for field in ("queue_running","queue_pending"):
                 for task in queue.get(field,[]):
-                    if task[1]==prompt or task[3].get("client_id")==d["client_id"]:
+                    if prompt and task[1]==prompt:
                         result=dict(status=field,prompt_id=task[1])
+                    elif not prompt and task[3].get("client_id")==d["client_id"]:
+                        hashed=hashlib.sha256(json.dumps(task[2],sort_keys=True).encode()).hexdigest()
+                        if hashed==d["graph_hash"]:
+                            if result:
+                                return dict(d,status="ambiguous",advice="More than one match. Do not resubmit.")
+                            result=dict(status=field,prompt_id=task[1])
         except Exception:
             pass
     if not result and prefix:

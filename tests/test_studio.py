@@ -78,7 +78,7 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
             j=joblog.Run(graph,"client")
             j.write(status="submitting")
             idle=AsyncMock()
-            idle.get_queue_status.return_value={"queue_pending":[[1,"prompt",{},{"client_id":"client"}]]}
+            idle.get_queue_status.return_value={"queue_pending":[[1,"prompt",graph,{"client_id":"client"}]]}
             result=await joblog.reconcile(idle,j.key,Path(d),None)
             self.assertEqual(result["prompt_id"],"prompt")
             self.assertEqual(result["status"],"queue_pending")
@@ -109,3 +109,21 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(restored["results"][0]["seed"],123)
             self.assertNotIn("private text",str(restored))
             self.assertEqual(handler.await_count,1)
+
+    async def test_queued_batch_unique_ids(self):
+        import joblog,studio
+        from comfy_client import ComfyUIClient
+        from unittest.mock import AsyncMock,patch
+        with tempfile.TemporaryDirectory() as d, patch.object(studio,"ROOT",Path(d)):
+            client=ComfyUIClient()
+            client.studio_jobs=True
+            self.addAsyncCleanup(client.close)
+            client.start_comfyui=AsyncMock()
+            client.submit_workflow=AsyncMock(side_effect=["p1","p2"])
+            client._wait_via_polling=AsyncMock(return_value={"outputs":{}})
+            with patch("comfy_client.websockets.connect",AsyncMock(side_effect=OSError("mock disconnect"))):
+                results=await client.batch_run_workflows([{"1":{"class_type":"Test","inputs":{"seed":i}}}
+                                                          for i in (1,2)])
+            self.assertNotEqual(results[0]["job_id"],results[1]["job_id"])
+            self.assertEqual({r["prompt_id"] for r in joblog.jobs()},{"p1","p2"})
+            self.assertEqual(client.submit_workflow.await_count,2)

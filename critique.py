@@ -1,6 +1,7 @@
 """Local review workflow. Only the user's separate advisor MCP can contact Anthropic."""
 
 import hashlib
+import os
 import time
 from typing import Literal
 import asset_core as core
@@ -57,6 +58,8 @@ def prepare(run, revision, review_id, quality, failures, available, local_only, 
 
 
 def correct(run, review_id, kind, finding):
+    if os.getenv("STUDIO_EDITS", "1") == "0":
+        raise ValueError("Studio edits disabled")
     if not finding.strip():
         raise ValueError("Give the finding to correct")
     d = s.folder("reviews", review_id)

@@ -35,4 +35,8 @@ def apply(sc, items, operation):
         from blender_finish import edit
 
         return edit(sc, items, operation)
+    if kind == "rig":
+        from blender_rig import rig
+
+        return rig(sc, items, operation)
     raise ValueError("Unknown edit")

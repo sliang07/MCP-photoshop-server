@@ -77,6 +77,14 @@ def dispatch(filename):
 
     from blender_finish import export
 
-    handlers = {"export": export, "checkpoint": checkpoint, "inspect": inspect_asset, "views": views}
+    from blender_scene import assemble
+
+    handlers = {
+        "assemble": assemble,
+        "export": export,
+        "checkpoint": checkpoint,
+        "inspect": inspect_asset,
+        "views": views,
+    }
     result = handlers[req["action"]](**req["params"])
     core.atomic(path.with_name("response.json"), result)

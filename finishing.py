@@ -38,6 +38,37 @@ def edit(run, revision, operation):
     }
 
 
+def channels(report):
+    return {
+        key for o in report["meshes"] for m in o["materials"] for key, links in m["links"].items() if links
+    }
+
+
+def has_images(report):
+    return any(m["textures"] for o in report["meshes"] for m in o["materials"])
+
+
+def compare_export(run, src, path):
+    result = review.render(run, s.source(path), before=src, pixels=320, style="texture", beauty=False)
+    similarity = []
+    for name in review.VIEWS:
+        images = [
+            np.asarray(
+                Image.open(Path(result["directory"], part, name + ".png")).convert("RGBA"), dtype=float
+            )
+            for part in ("before", "after")
+        ]
+        left, right = [img[:, :, 3] > 127 for img in images]
+        score = (left & right).sum() / max((left | right).sum(), 1)
+        err = (
+            np.mean(abs(images[0][:, :, :3] - images[1][:, :, :3])[left & right])
+            if (left & right).any()
+            else 255
+        )
+        similarity.append(dict(view=name, iou=round(float(score), 4), mean_pixel_delta=round(float(err), 2)))
+    return dict(comparison=result["comparison"], views=similarity, possible_crop=result["possible_crop"])
+
+
 def export_checked(run, revision, preset, budget=None, texture=None, lods=None, collision=None):
     opts = PRESETS[preset]
     budget, texture, lods, collision = [
@@ -82,28 +113,21 @@ def export_checked(run, revision, preset, budget=None, texture=None, lods=None, 
                 )
             ),
         )
-    result = review.render(run, s.source(output["files"][0]["path"]), before=src, pixels=320, style="texture")
-    similarity = []
-    for name in review.VIEWS:
-        images = [
-            np.asarray(
-                Image.open(Path(result["directory"], part, name + ".png")).convert("RGBA"), dtype=float
+        if not collision_file:
+            item["missing_links"] = sorted(channels(before) - channels(report))
+            item.update(compare_export(run, src, item["path"]))
+            item["checks_passed"] = bool(
+                item["checks_passed"]
+                and item["uv"]
+                and not item["missing_links"]
+                and (not has_images(before) or maps)
+                and not item["possible_crop"]
+                and all(i["iou"] > 0.9 and i["mean_pixel_delta"] < 35 for i in item["views"])
             )
-            for part in ("before", "after")
-        ]
-        left, right = [img[:, :, 3] > 127 for img in images]
-        score = (left & right).sum() / max((left | right).sum(), 1)
-        err = (
-            np.mean(abs(images[0][:, :, :3] - images[1][:, :, :3])[left & right])
-            if (left & right).any()
-            else 255
-        )
-        similarity.append(dict(view=name, iou=round(float(score), 4), mean_pixel_delta=round(float(err), 2)))
     output.update(
-        comparison=result["comparison"],
-        views=similarity,
-        checks_passed=all(i["checks_passed"] for i in output["files"])
-        and all(i["iou"] > 0.9 and i["mean_pixel_delta"] < 35 for i in similarity),
+        comparison=output["files"][0]["comparison"],
+        views=output["files"][0]["views"],
+        checks_passed=all(i["checks_passed"] for i in output["files"]),
         note="Check seams, PBR and target engine import before shipping. LOD and collision files are separate.",
     )
     core.atomic(path / "manifest.json", output)
@@ -155,3 +179,18 @@ def register(app, run):
         """Static GLB in meters, Y up. Export optional LODs and a box proxy separately, reimport and compare. Choose the target before calling."""
         result = export_checked(run, revision, preset, triangle_budget, texture, lods, collision)
         return review.content(result, result["comparison"])
+
+    @app.tool()
+    def rig_character(revision: str, pose: Literal["A", "T"] = "A"):
+        """Local starting rig for one standing static humanoid, Z up, facing -Y. Creates a new weighted revision and a test action. Check garments and joints before animation."""
+        data = edit(run, revision, dict(kind="rig", pose=pose))
+        src = s.source(revision=data["revision"])
+        root = s.folder("reviews", s.uid())
+        panels = []
+        for frame in (1, 16):
+            sub = root / str(frame)
+            sub.mkdir(parents=True)
+            core.blender(run, "views", **src, output=str(sub), pixels=512, pose_frame=frame, beauty=False)
+            panels.extend([(sub / (side + ".png"), f"Frame {frame} / {side}") for side in ("front", "right")])
+        data["poses"] = review.sheet(panels, root / "rig.jpg", 2, 448)
+        return review.content(data, data["poses"])

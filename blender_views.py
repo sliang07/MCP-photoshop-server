@@ -45,8 +45,11 @@ def views(
     beauty=True,
     rig=False,
     fov=20.0,
+    pose_frame=None,
 ):
     sc, items = select(path, scene, target)
+    if pose_frame is not None:
+        sc.frame_set(pose_frame)
     deps = bpy.context.evaluated_depsgraph_get()
     from blender_finish import bounds
 

@@ -14,6 +14,28 @@ async def main(config, revision):
         await session.initialize()
         names = [tool.name for tool in (await session.list_tools()).tools]
         print(names, flush=True)
+        required = {
+            "pixal3d_status",
+            "gpu_status_local",
+            "image_to_3d",
+            "live_import_code",
+            "asset_revision",
+            "inspect_asset",
+            "review_asset",
+            "review_loop",
+            "recover_job",
+            "select_sources",
+            "concept_to_draft",
+            "orbit_references",
+            "asset_library",
+            "creative_memory",
+            "studio_approval",
+            "prepare_asset",
+            "export_asset",
+            "rig_character",
+            "assemble_scene",
+        }
+        assert required.issubset(names), sorted(required.difference(names))
 
         async def call(name, **kwargs):
             result = await session.call_tool(name, kwargs)

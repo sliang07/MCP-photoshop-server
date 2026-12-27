@@ -8,6 +8,7 @@ import joblog
 import asset_library
 import studio_requests
 import finishing
+import assembly
 import sources
 import shutil
 from prompt_rules import master_health
@@ -182,7 +183,7 @@ def run_blender(code, *args):
     done = subprocess.run([str(BLENDER), "--background", "--factory-startup", "--disable-autoexec",
                            "--python-exit-code", "1", "--python-expr", code, "--", *map(str, args)],
                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                          timeout=240, creationflags=subprocess.CREATE_NO_WINDOW)
+                          timeout=900 if "blender_asset.dispatch" in code else 240, creationflags=subprocess.CREATE_NO_WINDOW)
     output = done.stdout.decode("utf-8", "replace")
     if done.returncode:
         raise RuntimeError(output[-600:])
@@ -475,6 +476,7 @@ async def image_to_3d(image_path: str, quality: Literal["high", "draft"] = "high
 studio.register(app, run_blender)
 asset_library.register(app, run_blender)
 finishing.register(app, run_blender)
+assembly.register(app, run_blender)
 review.register(app, run_blender)
 critique.register(app, run_blender)
 joblog.register(app, comfy, OUTPUT, read_result, preview_model, rotate_glb, save_project)

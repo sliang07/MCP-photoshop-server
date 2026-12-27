@@ -103,21 +103,60 @@ def find_llm_container():
         code, devices = _docker_run("inspect", "--format", "{{json .HostConfig.DeviceRequests}}", container)
         if code == 0 and '"gpu"' in devices:
             return container
+    code, row = _docker_run("ps","--no-trunc","--filter","name=^/claude-local-ninfer$",
+        "--filter","label=local.ninfer.owner=claude-local","--filter","label=local.ninfer.handoff=1",
+        "--format","{{.ID}} {{.Ports}}")
+    match = re.fullmatch(r"([0-9a-f]{64}) 127\.0\.0\.1:(\d+)->8080/tcp",row.strip())
+    if not code and match:
+        return "private:"+match[1]+":"+match[2]
     return None
 
 
+def _private(container):
+    return re.fullmatch(r"private:([a-f0-9]{64}):(\d+)",container)
+
+
+def _pause_target(container):
+    private=_private(container)
+    if private:
+        return _docker_run("exec",private[1],"touch","/dev/shm/studio.pause")
+    return _docker_run("stop","-t",str(STOP_GRACE),container,timeout=STOP_GRACE+60)
+
+
+async def _resume_private(client,private):
+    # The launcher owns the container lifetime. Never recreate a closed session.
+    cid=private[1]
+    ok,_=await asyncio.to_thread(_docker_run,"exec",cid,"/bin/sh","-c",
+        "if test -e /dev/shm/studio.pause; then for i in $(seq 1 150); do test -e /dev/shm/studio.stopped && break; sleep .2; done; unlink /dev/shm/studio.pause; fi",timeout=45)
+    if ok:
+        return False
+    deadline=time.monotonic()+LLM_HANDOFF_READY_TIMEOUT
+    while time.monotonic()<deadline:
+        try:
+            reply=await client.get("http://127.0.0.1:"+private[2]+"/v1/models", timeout=3)
+            if reply.status_code in (200,401,403): return True
+        except httpx.HTTPError:
+            pass
+        if not await asyncio.to_thread(is_container_running,cid):return False
+        await asyncio.sleep(1)
+    return False
+
+
 def gpu_status():
-    """Passive check only. A temporary local model must never be stopped for a handoff."""
+    """A supervised worker can release the GPU while its temporary container remains up."""
     code, raw = _docker_run("ps", "--format", "{{.Names}} {{.Ports}}", timeout=5)
     free = free_gpu_mb()
     names = [] if code else [line.split()[0] for line in raw.splitlines() if line.strip()]
     shared = [] if code else [line.split()[0] for line in raw.splitlines() if f":{LLM_HANDOFF_PORT}->" in line]
     private = [n for n in names if n.startswith("claude-local-ninfer")]
     mode = "docker-unavailable" if code else "shared" if shared else "private" if private else "offline"
-    return dict(mode=mode, shared=shared, private=private, free_mib=free, memory_known=free is not None)
+    return dict(mode=mode, shared=shared, private=private, free_mib=free, memory_known=free is not None,
+                handoff_supported=bool(find_llm_container()) if shared or private else False)
 
 
 def is_container_running(container):
+    if private:=_private(container):
+        return _docker_run("exec",private[1],"test","!","-f","/dev/shm/studio.stopped")[0]==0
     code, out = _docker_run("inspect", "--format", "{{.State.Running}}", container)
     return code == 0 and out == "true"
 
@@ -132,7 +171,8 @@ def free_gpu_mb():
 
 def last_activity_line(container):
     """Latest log line stating how many requests are running, or None."""
-    code, out = _docker_run("logs", "--tail", "60", container)
+    private=_private(container)
+    code, out = _docker_run("logs", "--tail", "60", private[1] if private else container)
     if code:
         return None
     return next((line for line in reversed(out.splitlines()) if _RUNNING.search(line)), None)
@@ -293,6 +333,8 @@ async def wait_for_pending_stop(container):
 async def restart_llm(container):
     """Start the stopped container and wait until it answers. Returns True when it is ready."""
     async with httpx.AsyncClient(trust_env=False) as client:
+        if private:=_private(container):
+            return await _resume_private(client,private)
         for attempt in range(START_ATTEMPTS):
             if await is_llm_ready(client):
                 return True   # started by hand, or a different model now serves the port
@@ -440,7 +482,7 @@ class GpuHandoff:
         state, age = self.state_file.read(), self.state_file.age()
         if state is None:
             return
-        if (age or 0) > 3600 or await asyncio.to_thread(is_container_running, state["container"]):
+        if not _private(state["container"]) and ((age or 0)>3600 or await asyncio.to_thread(is_container_running, state["container"])):
             self.state_file.clear()
             return
         self._adopt(state)
@@ -465,8 +507,7 @@ class GpuHandoff:
         await asyncio.to_thread(start_watchdog, self.state_file.path, state["token"])
         logger.info("Pausing the local LLM: %s MB free, %d MB needed", free, scope.need_mb)
         # A separate task: a cancelled tool cannot interrupt docker, so _finish() must wait for it.
-        self._stopping = asyncio.create_task(asyncio.to_thread(
-            _docker_run, "stop", "-t", str(STOP_GRACE), container, timeout=STOP_GRACE + 60))
+        self._stopping = asyncio.create_task(asyncio.to_thread(_pause_target,container))
         code, out = await asyncio.shield(self._stopping)
         if code:
             raise RuntimeError(f"The local LLM could not be paused, so nothing was generated: {out[-300:]}")
@@ -569,6 +610,7 @@ async def watch(state_path, token, poll=3.0):
                 if not state.get("stopped"):
                     await wait_for_pending_stop(state["container"])
                 comfy = ComfyUIClient()
+                comfy.protect_external=True
                 try:
                     ready = await give_back(comfy, state["container"])
                 finally:

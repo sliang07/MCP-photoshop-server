@@ -47,3 +47,23 @@ class Baseline(unittest.TestCase):
             self.assertEqual(p.read_bytes(), b"original")
             with self.assertRaises(ValueError):
                 studio.promote(failure.parent.name)
+
+    def test_session_guard(self):
+        import advisor_guard as g
+        with tempfile.TemporaryDirectory() as root:
+            r = Path(root)
+            def request(text):
+                return g.guard(dict(session_id="one", hook_event_name="UserPromptSubmit", prompt=text),r)
+            def pre(sid):
+                return g.guard(dict(session_id=sid, hook_event_name="PreToolUse", tool_name=g.TOOL),r)
+            self.assertFalse(request("Make a final Blender asset"))
+            self.assertFalse(pre("one"))
+            for instruction in ["local-only", "keep everything local", "NO cloud", "don't use opus",
+                                "do not send my render", "declined external reviews"]:
+                self.assertTrue(request(instruction))
+                self.assertTrue(request("Continue"))
+                self.assertEqual(pre("one")["hookSpecificOutput"]["permissionDecision"],"deny")
+                self.assertFalse(pre("two"))
+                request("Allow Opus")
+                self.assertFalse(pre("one"))
+            self.assertEqual(g.settings({}),g.settings(g.settings({})))

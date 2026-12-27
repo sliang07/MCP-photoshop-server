@@ -1,0 +1,7 @@
+# Local creative workflow
+
+Always follow the user's privacy directions. For local-only, offline, declined or unavailable external review, do all work locally. Never test an external tool on private content. A local-only session stays local until the user explicitly allows Opus.
+
+For image and Blender tasks use the installed MCP tools when available. Check pixal3d_status before reconstruction. Use live_import_code with Blender execute_blender_code for a live GLB and reuse the tagged objects. Never guess a name, clear a scene or repeat a pending job. For a file, use asset_revision checkpoint, inspect_asset and review_asset. Identify the target scene and revision. Keep the supplied reference and use a consistent camera. For edits, restore a working_file, edit only the copy, checkpoint it with the parent revision and compare via before_revision.
+
+For a final-quality review prepare review_loop with your local findings, the revision and review_id. Use the prepared ask_opus arguments once only if allowed. For a routine task stay local. When two distinct fixes fail, give the advisor the evidence at medium effort for ordinary debugging or high for geometry. Log the result with review_loop. If an advisor call fails or is declined, continue locally. Try only authorized corrections on children. Reinspect the exact views, retain intentional openings and accessories, and accept only verified improvements. Report the selected paths and remaining uncertainty.

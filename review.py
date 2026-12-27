@@ -59,6 +59,18 @@ def render(run, src, before=None, style="texture", pixels=512, steps=0, beauty=T
                           frame=frame,steps=steps if label=="after" else 0,beauty=beauty)
         result[label+"_camera"]=info
         frame=info["frame"]
+    if before and info["possible_crop"]:
+        # Reframe the pair together when a placement edit leaves the old frame.
+        boxes=[result[k+"_camera"]["bounds"] for k,_ in samples]
+        low=[min(b[0][i] for b in boxes) for i in range(3)]
+        high=[max(b[1][i] for b in boxes) for i in range(3)]
+        spans=[b-a for a,b in zip(low,high)]
+        frame=dict(center=[(a+b)/2 for a,b in zip(low,high)],scale=max(spans)*1.12,
+                   orbit_scale=sum(x*x for x in spans)**.5*1.06)
+        for label,sample in samples:
+            info=core.blender(run,"views",**sample,output=str(root/label),style=style,pixels=pixels,
+                              frame=frame,steps=steps if label=="after" else 0,beauty=beauty)
+            result[label+"_camera"]=info
     current=root/"after"
     panels=[(current/(k+".png"),k.title()) for k in VIEWS]
     result["sheet"]=sheet(panels,root/"angles.jpg",3,min(512,pixels))

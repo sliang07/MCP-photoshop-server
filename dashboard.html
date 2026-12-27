@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Glimmer Studio</title>
+<style>
+:root{color-scheme:dark;--bg:#111416;--line:#33393c;--fg:#f2f0e9;--dim:#b2b8bb;--accent:#f8bd74;--mint:#89d9ba}
+*{box-sizing:border-box}body{margin:0;font:15px/1.5 "Segoe UI",sans-serif;background:var(--bg);color:var(--fg)}
+main{max-width:1320px;padding:28px 5vw 80px;margin:auto}header,.row,.right{display:flex;gap:14px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+header{padding-bottom:24px;border-bottom:1px solid var(--line)}.brand{display:flex;align-items:center;gap:12px;font-size:19px;font-weight:600}
+.logo{display:grid;place-content:center;color:#111416;background:var(--accent);width:34px;height:34px;clip-path:polygon(50% 0,95% 25%,95% 75%,50% 100%,5% 75%,5% 25%)}
+button,input{border:1px solid #475055;background:#202528;color:var(--fg);font:inherit;font-size:14px;border-radius:7px;padding:8px 14px}
+button{cursor:pointer}button:hover,button:focus-visible{border-color:var(--accent);color:var(--accent)}button:disabled{opacity:.6}
+h1{font-size:clamp(32px,4vw,44px);font-weight:550;letter-spacing:-1.5px;margin:28px 0 5px}h2{font-size:21px;font-weight:550;margin:0}
+h3{font-size:17px;margin:4px 0 6px}small,.muted{color:var(--dim);font-size:13px}.caption{color:var(--dim);font:12px "Consolas",monospace;letter-spacing:1px;text-transform:uppercase}
+.grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));margin-top:20px}
+article{min-width:0;border:1px solid var(--line);border-radius:12px;background:#1b1f21;overflow:hidden} .pad{padding:18px}
+.metric{font-size:19px;font-weight:550;margin:7px 0;overflow-wrap:anywhere}.good{color:var(--mint)}
+section{margin-top:34px}.item{padding:14px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+#cards{grid-template-columns:repeat(auto-fit,minmax(min(275px,100%),1fr))}
+img{display:block;width:100%;height:208px;object-fit:contain;background:radial-gradient(#dddeda,#a2a8ae);padding:12px}
+.pill{color:var(--mint);border-radius:18px;padding:3px 10px;background:#1f3731;font-size:12px}
+progress{width:100%;height:6px;accent-color:var(--accent)}.approve{background:var(--accent);border-color:var(--accent);color:#17191b;font-weight:600}
+.approve:hover{background:#ffe1ae;color:#17191b}#message{overflow-wrap:anywhere;position:sticky;bottom:14px;border:1px solid var(--accent);background:#262521;padding:16px;border-radius:10px}
+#message:empty{display:none}.cols{display:grid;grid-template-columns:1fr 1fr;gap:36px}.id{font:13px Consolas,monospace;color:var(--dim)}
+@media(max-width:700px){.cols{grid-template-columns:1fr;gap:0}.grid{grid-template-columns:1fr 1fr}main{padding:20px 5vw}.right{gap:8px}}
+</style></head>
+<body><main><header><div class="brand"><span class="logo">G</span>Glimmer Studio</div>
+<div class="right"><span class="pill" id="stamp">Local</span><button id="refresh">Refresh</button><button id="close">Stop dashboard</button></div></header>
+<h1>Workshop</h1><div class="muted" id="project">Reading project…</div>
+<div class="grid" id="meters"></div>
+<div class="cols"><section><h2>Approval queue</h2><div id="approvals"></div></section>
+<section><h2>Recent jobs</h2><div id="jobs"></div></section></div>
+<section><div class="row"><h2>Accepted assets</h2><input type="search" id="find" placeholder="Filter assets" aria-label="Filter assets"></div><div id="cards" class="grid"></div></section>
+<p id="message" role="status"></p></main>
+<script nonce="STUDIO_TOKEN">
+const $=id=>document.getElementById(id);
+function el(tag,text,cls){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e}
+let current,stopped=false,reading=false,signature='';
+function button(label,fn,cls){const b=el('button',label,cls);b.onclick=async()=>{b.disabled=true;try{await fn()}catch(e){$('message').textContent=e.message}finally{b.disabled=false}};return b}
+async function post(path,data){const r=await fetch(path,{method:'POST',headers:{'X-Studio':'STUDIO_TOKEN','Content-Type':'application/json'},body:JSON.stringify(data)});
+ const x=await r.json();if(!r.ok)throw Error(x.error||'Request failed');return x}
+function metric(title,value,info,ok=false){const c=el('article',undefined,'pad');c.append(el('div',title,'caption'),el('div',value,ok?'metric good':'metric'),el('div',info,'muted'));$('meters').append(c);return c}
+function cards(){
+ const list=$('cards');list.replaceChildren();
+ const entries=current.assets.filter(a=>(a.title+' '+a.category).toLowerCase().includes($('find').value.toLowerCase()));
+ if(!entries.length)list.append(el('p','No matching accepted assets.','muted'));
+ for(const a of entries){const c=el('article'),info=el('div',undefined,'pad'),image=el('img');image.alt=a.title;image.src='/thumb/'+a.revision;image.onerror=()=>image.hidden=true;
+ const row=el('div',undefined,'row');row.append(el('span',a.category,'muted'),el('span','Best · '+a.revision.slice(0,8),'pill'));
+ const dims=a.dimensions_m?a.dimensions_m.map(v=>v.toFixed(2)).join(' × ')+' m':'Unmeasured';
+ info.append(row,el('h3',a.title),el('div',dims,'muted'));const bar=el('div',undefined,'row');bar.style.marginTop='16px';
+ bar.append(el('span',a.triangles?a.triangles.toLocaleString()+' tris':'','id'),button('Restore a copy',async()=>{
+   $('message').textContent='Opening and verifying a new working copy…';const result=await post('/restore',{key:a.revision});
+   $('message').textContent='Working copy saved at '+result.working_file}));info.append(bar);c.append(image,info);list.append(c)}
+}
+function draw(d){
+ const s=d.system;current=d;
+ $('project').textContent=d.project+'   /   '+d.assets.length+' accepted assets';
+ $('meters').replaceChildren();
+ metric('Local model',s.model||'Offline',s.mode,s.mode==='shared');
+ const used=s.total_mib&&s.memory_known?(s.total_mib-s.free_mib)/1024:null;
+ const m=metric('GPU memory',used==null?'Unknown':used.toFixed(1)+' / '+(s.total_mib/1024).toFixed(1)+' GiB',s.utilization==null?'Unavailable':s.utilization+'% GPU use');
+ if(used!=null){const p=el('progress');p.max=s.total_mib;p.value=used*1024;m.append(p)}
+ metric('ComfyUI',!s.comfy?'Offline':s.queued==null?'Online':s.queued?s.queued+' queued':'Idle','Loopback · 8188',s.comfy);
+ const running=d.jobs.some(j=>j.kind==='pixal3d'&&['running','starting','submitting'].includes(j.status)&&d.timestamp-j.updated<1800);
+ metric('Pixal3D',running?'Processing':s.comfy?'Idle':'Offline',s.blender?'Blender connected':'Blender offline',running);
+ metric('Opus',d.advisor_calls+' calls','Recorded locally');
+ $('jobs').replaceChildren();
+ for(const j of d.jobs.slice(0,4)){const row=el('div',undefined,'row item');row.append(el('span',j.kind+' · '+j.id.slice(0,8),'id'),el('span',j.status+' · '+Math.round(j.elapsed_s)+' s'));$('jobs').append(row)}
+ if(!d.jobs.length)$('jobs').append(el('p','No jobs in this project yet.','muted'));
+ const requests=d.requests.filter(q=>q.state==='pending');
+ if(JSON.stringify(requests)!==signature){signature=JSON.stringify(requests);$('approvals').replaceChildren();
+ if(!requests.length)$('approvals').append(el('p','No requests awaiting your decision.','muted'));
+ for(const q of requests){const div=el('div',undefined,'item');div.append(el('h3',q.label),el('p',q.tool+' · '+Object.entries(q.summary).map(([k,v])=>k+' '+v).join(' · '),'id'));
+ const bar=el('div',undefined,'right');for(const [name,state] of [['Approve','approved'],['Decline','declined']])bar.append(button(name,async()=>{
+ await post('/decision',{key:q.key,decision:state});$('message').textContent='Request '+state+'. Glimmer can check its status.';await load()},name==='Approve'?'approve':''));div.append(bar);$('approvals').append(div)}}
+ const hash=JSON.stringify(d.assets);if(hash!==$('cards').dataset.hash){$('cards').dataset.hash=hash;cards()}
+}
+async function load(){if(stopped||reading)return;reading=true;try{const r=await fetch('/state');draw(await r.json());$('stamp').textContent='Local · '+new Date().toLocaleTimeString()}catch{$('stamp').textContent='Disconnected'}finally{reading=false}}
+$('find').oninput=cards;$('refresh').onclick=load;$('close').onclick=async()=>{await post('/close',{});stopped=true;$('stamp').textContent='Stopped';$('message').textContent='Dashboard stopped. You can close this tab.'};
+load();setInterval(load,6000)
+</script></body></html>

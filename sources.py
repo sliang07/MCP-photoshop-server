@@ -257,3 +257,5 @@ def register(app, comfy, handoff, convert, run=None):
             )
         )
         return result
+
+    return concept_to_draft

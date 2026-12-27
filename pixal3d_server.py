@@ -6,6 +6,7 @@ import review
 import critique
 import joblog
 import asset_library
+import studio_requests
 import sources
 import shutil
 from prompt_rules import master_health
@@ -475,7 +476,8 @@ asset_library.register(app, run_blender)
 review.register(app, run_blender)
 critique.register(app, run_blender)
 joblog.register(app, comfy, OUTPUT, read_result, preview_model, rotate_glb, save_project)
-sources.register(app, comfy, handoff, image_to_3d, run_blender)
+concept_to_draft = sources.register(app, comfy, handoff, image_to_3d, run_blender)
+studio_requests.register(app, image_to_3d, concept_to_draft)
 
 
 if __name__ == "__main__":

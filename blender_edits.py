@@ -8,7 +8,9 @@ from mathutils import Vector
 def apply(sc, items, operation):
     kind = operation["kind"]
     if kind in ("ground", "center"):
-        points = [o.matrix_world @ Vector(p) for o in items for p in o.bound_box]
+        from blender_finish import bounds
+
+        points = bounds(items)
         offset = Vector((0, 0, -min(p.z for p in points)))
         if kind == "center":
             for i in (0, 1):
@@ -29,4 +31,8 @@ def apply(sc, items, operation):
             bm.free()
             o.data.update()
         return {"recalculated": [o.name for o in items]}
+    if kind in ("retopology", "reduce", "unwrap", "pbr"):
+        from blender_finish import edit
+
+        return edit(sc, items, operation)
     raise ValueError("Unknown edit")

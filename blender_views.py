@@ -48,10 +48,10 @@ def views(
 ):
     sc, items = select(path, scene, target)
     deps = bpy.context.evaluated_depsgraph_get()
-    corners = [
-        e.matrix_world @ Vector(pt) for o in items for e in [o.evaluated_get(deps)] for pt in e.bound_box
-    ]
-    low, high = (Vector(fn(v[i] for v in corners) for i in range(3)) for fn in (min, max))
+    from blender_finish import bounds
+
+    low, high = bounds([o.evaluated_get(deps) for o in items])
+    corners = [low, high]
     if not frame:
         frame = {
             "center": list((low + high) * 0.5),
@@ -75,6 +75,13 @@ def views(
         temp.collection.objects.link(copy)
         for source_slot, slot in zip(obj.material_slots, copy.material_slots):
             slot.material = source_slot.material
+            if slot.material and slot.material.node_tree:
+                nodes = slot.material.node_tree.nodes
+                for n in nodes:
+                    if n.type == "BSDF_PRINCIPLED" and n.inputs["Base Color"].is_linked:
+                        tex = n.inputs["Base Color"].links[0].from_node
+                        if tex.type == "TEX_IMAGE":
+                            nodes.active = tex
     sc = bpy.context.window.scene = temp
     data = bpy.data.cameras.new("Fixed")
     data.type = "PERSP" if rig else "ORTHO"

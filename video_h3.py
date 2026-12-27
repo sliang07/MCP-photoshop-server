@@ -327,6 +327,7 @@ class Engine:
                     Path(output["file"]),
                     folder / "review",
                     next((v for k, v in plan["inputs"].items() if not k.startswith("ref_videos.")), ""),
+                    8 if any(not k.startswith("ref_videos.") for k in plan["inputs"]) else 9,
                 )
                 output.update(
                     sheet=check["sheet"], motion=check["mean_change"], review_warnings=check["warnings"]

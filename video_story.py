@@ -234,6 +234,6 @@ def register(app, engine):
         result["plan_file"] = str(directory(info["key"]) / "run.json")
         for brief_row, full in zip(result["shots"], info["shots"]):
             brief_row.update(transition=full["transition"], start_frame=full["start_frame"])
-            if full["transition"]=="continue":
-                brief_row["mode"]="image"
+            if full["transition"] == "continue":
+                brief_row["mode"] = "image"
         return result

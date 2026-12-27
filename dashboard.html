@@ -22,11 +22,34 @@ progress{width:100%;height:6px;accent-color:var(--accent)}.approve{background:va
 .approve:hover{background:#ffe1ae;color:#17191b}#message{overflow-wrap:anywhere;position:sticky;bottom:14px;border:1px solid var(--accent);background:#262521;padding:16px;border-radius:10px}
 #message:empty{display:none}.cols{display:grid;grid-template-columns:1fr 1fr;gap:36px}.id{font:13px Consolas,monospace;color:var(--dim)}
 @media(max-width:700px){.cols{grid-template-columns:1fr;gap:0}.grid{grid-template-columns:1fr 1fr}main{padding:20px 5vw}.right{gap:8px}}
+
+#studioVideo{margin-top:28px}
+.playerBox{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(280px,1fr);background:#191e21;border-radius:14px;overflow:hidden;border:1px solid var(--line);margin:14px 0 0}
+#viewer{background:#0c0f11;min-width:0;display:grid;align-content:center}
+video{width:100%;aspect-ratio:16/9;object-fit:contain;background:#080a0c;display:block}
+#takeInfo{padding:11px 14px;color:#c7d1d6;font-size:13px;min-height:42px}
+#takes{padding:12px;display:grid;align-content:start;gap:6px;max-height:430px;overflow:auto;scrollbar-color:#596369 #191e21}
+.take{display:block;text-align:left;padding:12px 14px;background:transparent;min-width:0;border:1px solid transparent;border-radius:9px;font-size:15px}
+.take.active{background:#302a21;border-color:#a98050;color:#fcd199}
+.take:hover{background:#252c30}.take .muted{display:block;margin-top:4px;font-size:12px}
+.take .pill{font-size:11px;padding:2px 8px}.take .id{font-size:12px}
+#live{display:grid;gap:9px}
+#live article{padding:16px 18px;margin-top:12px;border-color:#69553d}
+#live progress{height:8px;display:block;margin-top:14px}
+#live .muted{margin-top:6px}
+@media(max-width:800px){.playerBox{grid-template-columns:minmax(0,1fr)}#takes{max-height:247px}.pad{padding:13px}.metric{font-size:16px}#cards input,input{max-width:100%}.take{padding:10px}#meters{grid-template-columns:repeat(2,minmax(0,1fr))}}
 </style></head>
 <body><main><header><div class="brand"><span class="logo">G</span>Glimmer Studio</div>
 <div class="right"><span class="pill" id="stamp">Local</span><button id="refresh">Refresh</button><button id="close">Stop dashboard</button></div></header>
 <h1>Workshop</h1><div class="muted" id="project">Reading project…</div>
 <div class="grid" id="meters"></div>
+<section id="studioVideo">
+<div class="row"><h2>H3 video</h2><span class="muted" id="clipCount"></span></div>
+<div id="live" aria-live="polite"></div>
+<div class="playerBox" id="screen">
+<div id="viewer"><video id="player" controls playsinline preload="auto" aria-label="Local video preview"></video><div id="takeInfo"></div></div>
+<div id="takes" aria-label="Recent videos"></div></div>
+</section>
 <div class="cols"><section><h2>Approval queue</h2><div id="approvals"></div></section>
 <section><h2>Recent jobs</h2><div id="jobs"></div></section></div>
 <section><div class="row"><h2>Accepted assets</h2><input type="search" id="find" placeholder="Filter assets" aria-label="Filter assets"></div><div id="cards" class="grid"></div></section>
@@ -51,7 +74,45 @@ function cards(){
    $('message').textContent='Opening and verifying a new working copy…';const result=await post('/restore',{key:a.revision});
    $('message').textContent='Working copy saved at '+result.working_file}));info.append(bar);c.append(image,info);list.append(c)}
 }
+let chosen='',filmHash='';
+const names={text:'Text to video',image:'Image to video',reference:'Reference to video',storyboard:'Sequence',batch:'Batch'};
+function videos(rows){
+ const ready=rows.filter(v=>v.playable);
+ const running=rows.filter(v=>v.active);
+ const attention=rows.filter(v=>['oom','check','failed','paused','interrupted'].includes(v.status));
+ $('clipCount').textContent=ready.length?ready.length+' recent renders':'Your video previews will appear here.';
+ $('live').replaceChildren();
+ for (const v of running.concat(attention.slice(0,2))){
+    const panel=el('article'),head=el('div',undefined,'row');
+    const stage=v.status==='oom'?'VRAM limit':v.active?v.series?'Rendering shots':v.total?'Sampling':'Preparing or decoding':v.status;
+    const title=(names[v.kind]||v.kind)+'  ·  '+stage;
+    const qty=v.total?v.completed+' / '+v.total+(v.series?' shots':' steps'):'';
+    head.append(el('strong',title),el('span',qty,'id'));
+    const eta=v.remaining==null?'No matching timing yet':v.remaining>0?'About '+v.remaining+' s left · '+v.matches+' similar jobs':'Finishing or running longer than usual';
+    const line=v.active?Math.round(v.elapsed)+' s elapsed'+(v.series?'':'  ·  '+eta):'Use '+(v.series?'the saved shot list':'video_job')+' to check before retrying.';
+    panel.append(head,el('div',line+'  ·  '+v.key.slice(0,8),'muted'));
+    if(v.active){const prog=el('progress');prog.setAttribute('aria-label',title);if(v.total){prog.max=v.total;prog.value=v.completed}panel.append(prog)}
+    $('live').append(panel);
+ }
+ $('screen').style.display=ready.length?'grid':'none';
+ const hash=JSON.stringify(ready);if(hash===filmHash)return; filmHash=hash;
+ const rail=$('takes');rail.replaceChildren();
+ function show(v){
+    if(chosen!==v.key){chosen=v.key;$('player').src='/video/'+(v.series?'sequence':'clip')+'/'+chosen}
+    for(const e of rail.children){e.classList.toggle('active',e.dataset.key===chosen);e.setAttribute('aria-pressed',String(e.dataset.key===chosen))}
+    $('takeInfo').textContent=(v.width+' × '+v.height+'  ·  '+v.seconds.toFixed(2)+' s')+(v.peak?'  ·  Peak '+(v.peak/1024).toFixed(1)+' GiB':'')+(v.elapsed?'  ·  '+v.elapsed+' s render':'');
+ }
+ for(const v of ready){
+    const item=button('',async()=>show(v),'take');item.dataset.key=v.key;
+    const title=el('span',undefined,'row');
+    title.append(el('strong',names[v.kind]||'Video'),el('span',v.quality||v.total+' shots','pill'));
+    const detail=[v.key.slice(0,8),v.seconds.toFixed(2)+' s',v.steps?v.steps+' steps':'24 fps',new Date(v.created*1000).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})].join('   ·   ');
+    item.append(title,el('span',detail,'muted'));rail.append(item);
+ }
+ if(ready.length)show(ready.find(v=>v.key===chosen)||ready[0]);
+}
 function draw(d){
+ videos(d.videos||[]);
  const s=d.system;current=d;
  $('project').textContent=d.project+'   /   '+d.assets.length+' accepted assets';
  $('meters').replaceChildren();
@@ -76,5 +137,5 @@ function draw(d){
 }
 async function load(){if(stopped||reading)return;reading=true;try{const r=await fetch('/state');draw(await r.json());$('stamp').textContent='Local · '+new Date().toLocaleTimeString()}catch{$('stamp').textContent='Disconnected'}finally{reading=false}}
 $('find').oninput=cards;$('refresh').onclick=load;$('close').onclick=async()=>{await post('/close',{});stopped=true;$('stamp').textContent='Stopped';$('message').textContent='Dashboard stopped. You can close this tab.'};
-load();setInterval(load,6000)
+load();setInterval(load,4000)
 </script></body></html>

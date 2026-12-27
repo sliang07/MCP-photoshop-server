@@ -13,6 +13,7 @@ import urllib.request
 import webbrowser
 
 import asset_library as library
+import dashboard_video
 import studio as s
 import studio_requests as approvals
 import joblog
@@ -52,6 +53,27 @@ def system():
                 data["model"] = args[args.index("--model-id") + 1][:70]
         except (OSError, IndexError):
             pass
+    elif "claude-local-ninfer" in data["private"]:
+        name = "claude-local-ninfer"
+        code, raw = gpu._docker_run("inspect", "--format", "{{json .Args}}", name, timeout=2)
+        if not code:
+            try:
+                args = json.loads(raw)
+                mid = args[args.index("--model-id") + 1]
+                label = {
+                    "muse-glimmer-1.5-30b": "Glimmer",
+                    "muse-glimmer-1.5-30b-uncensored": "Glimmer U",
+                    "gemma4": "Gemma 4",
+                }.get(mid)
+                if label:
+                    data["model"] = label
+                    if (
+                        gpu._docker_run("exec", name, "test", "-e", "/dev/shm/studio.pause", timeout=2)[0]
+                        == 0
+                    ):
+                        data["mode"] = "paused for GPU work"
+            except (TypeError, AttributeError, ValueError, IndexError):
+                pass
     data["blender"] = online(9876)
     data["comfy"] = online(8188)
     data["queued"] = None
@@ -78,6 +100,7 @@ def snapshot():
         project=s.ROOT.name,
         advisor_calls=len(logs),
         timestamp=int(time.time()),
+        videos=dashboard_video.state(),
         assets=[
             {k: it.get(k) for k in ("title", "category", "revision", "triangles", "created", "dimensions_m")}
             for it in assets
@@ -125,6 +148,8 @@ def launch(open_browser=True, port=0):
                 return self.reply(page.encode(), "text/html; charset=utf-8")
             if self.path == "/state":
                 return self.reply(snapshot())
+            if self.path.startswith("/video/"):
+                return dashboard_video.stream(self)
             if self.path.startswith("/thumb/"):
                 try:
                     key = self.path.split("/")[-1]

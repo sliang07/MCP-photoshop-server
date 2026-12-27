@@ -9,6 +9,7 @@ import studio as s
 import config
 import video_runtime as runtime
 import video_batch
+import video_review
 
 MODELS = {
     "fl2va": "minimax_h3_fl2va_pruned_int8_convrot.safetensors",
@@ -320,6 +321,18 @@ class Engine:
             output = await asyncio.to_thread(save_result, folder, self.output, plan)
             stop.set()
             await meter
+            try:
+                check = await asyncio.to_thread(
+                    video_review.describe,
+                    Path(output["file"]),
+                    folder / "review",
+                    next((v for k, v in plan["inputs"].items() if not k.startswith("ref_videos.")), ""),
+                )
+                output.update(
+                    sheet=check["sheet"], motion=check["mean_change"], review_warnings=check["warnings"]
+                )
+            except Exception as error:
+                output["review_warning"] = str(error)[:260]
             update(
                 status="complete",
                 elapsed_s=round(time.monotonic() - start, 2),
@@ -428,4 +441,5 @@ def register(app, client, handoff, queue, output, input_dir):
 
     runtime.register(app, engine)
     video_batch.register(app, engine)
+    video_review.register(app, engine)
     return engine

@@ -22,7 +22,15 @@ def install(profiles):
                 b.parent.mkdir(exist_ok=True,parents=True)
                 shutil.copyfile(p,b)
         if prev!=settings:
-            core.atomic(config,settings)
+            # Keep existing file attributes on encrypted user profiles.
+            original=config.read_bytes() if config.exists() else None
+            try:
+                config.write_text(json.dumps(settings,indent=2)+"\n",encoding="utf-8")
+                assert json.loads(config.read_text("utf-8"))==settings
+            except BaseException:
+                if original is not None:
+                    config.write_bytes(original)
+                raise
         shutil.copyfile(base/target.name,target)
         assert json.loads(config.read_text("utf-8-sig"))==settings
         print(profile.name,stamp)

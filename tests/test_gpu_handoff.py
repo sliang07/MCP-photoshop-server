@@ -93,9 +93,21 @@ class SwapTests(HandoffCase):
     async def test_no_pause_when_memory_is_free_or_no_llm_runs(self):
         self.free = 20000
         self.assertEqual(await self.tool()(), ["image"])
-        self.free, self.running = 2000, False
+        self.free, self.running = 31000, False
         self.assertEqual(await self.tool()(), ["image"])
         self.assertEqual(self.events, ["generate", "generate"])
+
+    async def test_defer_when_insufficient(self):
+        self.running = False
+        with self.assertRaisesRegex(RuntimeError,"No shared"):
+            await self.tool()()
+        self.running = True
+        with patch.object(gpu_handoff, "free_gpu_mb", return_value=1600), patch.object(gpu_handoff,"RELEASE_ATTEMPTS", 0):
+            with self.assertRaisesRegex(RuntimeError,"after pause"):
+                await self.tool()()
+        await asyncio.gather(*self.handoff._finishing)
+        self.assertNotIn("generate",self.events)
+        self.assert_returned()
 
     async def test_disabled_handoff_never_touches_the_container(self):
         self.handoff.enabled = False

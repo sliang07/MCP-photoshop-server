@@ -60,6 +60,8 @@ class ComfyUIClient:
         self._idle_kill_task = None
         self._idle_generation = 0
         self._active_operations = 0
+        self.studio_jobs = False
+        self.protect_external = False
         self.before_start = None  # async hook run before ComfyUI is needed (gpu_handoff.py)
 
     async def close(self):
@@ -440,7 +442,7 @@ class ComfyUIClient:
                 self._comfyui_process = None
                 pid = await asyncio.get_event_loop().run_in_executor(None, self._find_listening_pid)
                 identity = await asyncio.get_event_loop().run_in_executor(
-                    None, self._get_process_identity, pid) if pid is not None else None
+                    None, self._get_process_identity, pid) if pid is not None and not self.protect_external else None
                 self._adopted_pid = pid if identity else None
                 self._adopted_creation_time = identity
                 if identity:
@@ -544,6 +546,14 @@ class ComfyUIClient:
         self._cancel_idle_kill()
 
         client_id = str(uuid.uuid4())
+        import joblog, time
+        journal = joblog.Run(workflow, client_id) if self.studio_jobs and joblog.enabled() else None
+        if journal:
+            callback = progress_callback
+            def progress_callback(*args):
+                journal.progress(*args)
+                if callback:
+                    callback(*args)
         ws_url = f"{self.base_url.replace('http', 'ws')}/ws?clientId={client_id}"
         result = None
         success = False
@@ -559,7 +569,11 @@ class ComfyUIClient:
             except Exception as ws_error:
                 logger.warning("WebSocket unavailable; using polling: %s", ws_error)
             try:
+                if journal:
+                    journal.write(status="submitting", startup_s=round(time.monotonic()-journal.started,3))
                 prompt_id = await self.submit_workflow(workflow, client_id=client_id)
+                if journal:
+                    journal.write(prompt_id=prompt_id,status="running")
                 if ws is None:
                     result = await self._wait_via_polling(prompt_id, progress_callback, timeout=timeout)
                 else:
@@ -605,7 +619,15 @@ class ComfyUIClient:
                 except Exception as e:
                     logger.warning("failed to pre-fetch output file: %s", e)
 
+            if journal:
+                journal.write(status="generated" if result else "check")
+                if isinstance(result,dict):
+                    result["_job_id"]=journal.key
             return result
+        except BaseException as error:
+            if journal:
+                journal.failure(error)
+            raise
         finally:
             self._active_operations -= 1
             self._arm_idle_shutdown()

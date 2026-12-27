@@ -67,3 +67,45 @@ class Baseline(unittest.TestCase):
                 request("Allow Opus")
                 self.assertFalse(pre("one"))
             self.assertEqual(g.settings({}),g.settings(g.settings({})))
+
+
+class Recovery(unittest.IsolatedAsyncioTestCase):
+    async def test_after_restart(self):
+        import joblog, studio
+        from unittest.mock import AsyncMock, Mock, patch
+        with tempfile.TemporaryDirectory() as d, patch.object(studio,"ROOT",Path(d)):
+            graph={"322":{"class_type":"Save3DAdvanced","inputs":{"filename_prefix":"sub/mesh"}}}
+            j=joblog.Run(graph,"client")
+            j.write(status="submitting")
+            idle=AsyncMock()
+            idle.get_queue_status.return_value={"queue_pending":[[1,"prompt",{},{"client_id":"client"}]]}
+            result=await joblog.reconcile(idle,j.key,Path(d),None)
+            self.assertEqual(result["prompt_id"],"prompt")
+            self.assertEqual(result["status"],"queue_pending")
+            idle.get_history.side_effect=TimeoutError()
+            idle.get_queue_status.side_effect=TimeoutError()
+            p=Path(d,"sub","mesh_00001.glb")
+            p.parent.mkdir()
+            p.write_bytes(b"dummy")
+            read=Mock(return_value=(p,2))
+            recovered=await joblog.reconcile(idle,j.key,Path(d),read)
+            self.assertEqual(recovered["raw_glb_path"],str(p))
+            idle.submit_workflow.assert_not_called()
+            read.assert_called_once()
+            p.unlink()
+            j.failure(RuntimeError("CUDA out of memory"))
+            self.assertEqual(joblog.jobs()[0]["status"],"oom")
+
+    async def test_persistent_batch(self):
+        import jobs,studio
+        from unittest.mock import AsyncMock,patch
+        import asyncio
+        with tempfile.TemporaryDirectory() as d, patch.object(studio,"ROOT",Path(d)):
+            handler=AsyncMock(return_value={"file":"test.png","status":"ok","seed":123})
+            first=jobs.GenerationJobs(handler,persist=True)
+            key=first.submit([dict(prompt="private text")])["job_id"]
+            await asyncio.gather(*first._tasks.values())
+            restored=jobs.GenerationJobs(handler,persist=True).status(key)
+            self.assertEqual(restored["results"][0]["seed"],123)
+            self.assertNotIn("private text",str(restored))
+            self.assertEqual(handler.await_count,1)

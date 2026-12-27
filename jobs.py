@@ -3,10 +3,15 @@ import asyncio
 import contextlib
 import copy
 import uuid
+import time
+import asset_core as core
+import joblog
+import studio
 
 
 class GenerationJobs:
-    def __init__(self, run_item, session=None):
+    def __init__(self, run_item, session=None, persist=False):
+        self.persist = persist and joblog.enabled()
         """session(inputs) is an async context held for a whole job, e.g. to reserve the GPU once."""
         self.run_item = run_item
         self._session = session or (lambda inputs: contextlib.nullcontext())
@@ -14,6 +19,14 @@ class GenerationJobs:
         self._jobs = {}
         self._starting = None  # job whose session is being entered
         self._lock = asyncio.Lock()
+
+    def save(self, report):
+        if self.persist:
+            fields = ("index","file","seed","status","model","width","height")
+            items = [{k:v for k,v in r.items() if k in fields} for r in report["results"]]
+            data = dict(report,results=items,updated=time.time())
+            data.pop("error",None)
+            core.atomic(studio.folder("batches",report["job_id"])/"batch.json",data)
 
     def submit(self, jobs, export_dir=None, export_format="PNG", timeout_per_image=None):
         if not isinstance(jobs, list) or not jobs:
@@ -32,13 +45,24 @@ class GenerationJobs:
             "results": [],
             "lifetime": "MCP server process; not persisted across restart"
         }
+        if self.persist:
+            report["lifetime"]="Status retained across restarts. Unfinished work requires reconciliation."
         self._jobs[job_id] = report
+        self.save(report)
         inputs = copy.deepcopy(jobs)
         task = asyncio.create_task(self._worker(job_id, inputs, export_dir, export_format, timeout_per_image))
         self._tasks[job_id] = task
         return self.status(job_id)
 
     def status(self, job_id):
+        if self.persist and job_id not in self._jobs:
+            path=studio.folder("batches",job_id)/"batch.json"
+            if path.exists():
+                report=studio.read(path)
+                if report["status"] in ("queued","running","cancelling"):
+                    report["status"]="check"
+                    report["prompts"]=[j["id"] for j in joblog.jobs(200) if j.get("batch")==job_id]
+                return report
         if job_id not in self._jobs:
             raise ValueError(f"Unknown job ID: {job_id}")
         return copy.deepcopy(self._jobs[job_id])
@@ -69,6 +93,7 @@ class GenerationJobs:
 
     async def _worker(self, job_id, inputs, export_dir, export_format, timeout_per_image):
         report = self._jobs[job_id]
+        token = joblog.BATCH.set(job_id)
         try:
             async with self._lock:
                 if report["cancel_requested"]:
@@ -82,6 +107,7 @@ class GenerationJobs:
                         if report["cancel_requested"]:
                             break
                         report["current_index"] = index
+                        self.save(report)
                         try:
                             result = await self.run_item(item, index, export_dir, export_format, timeout_per_image)
                         except Exception as e:
@@ -109,3 +135,5 @@ class GenerationJobs:
             if self._starting == job_id:
                 self._starting = None
             self._tasks.pop(job_id, None)
+            joblog.BATCH.reset(token)
+            self.save(report)

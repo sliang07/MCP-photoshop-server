@@ -106,6 +106,17 @@ def find_llm_container():
     return None
 
 
+def gpu_status():
+    """Passive check only. A temporary local model must never be stopped for a handoff."""
+    code, raw = _docker_run("ps", "--format", "{{.Names}} {{.Ports}}", timeout=5)
+    free = free_gpu_mb()
+    names = [] if code else [line.split()[0] for line in raw.splitlines() if line.strip()]
+    shared = [] if code else [line.split()[0] for line in raw.splitlines() if f":{LLM_HANDOFF_PORT}->" in line]
+    private = [n for n in names if n.startswith("claude-local-ninfer")]
+    mode = "docker-unavailable" if code else "shared" if shared else "private" if private else "offline"
+    return dict(mode=mode, shared=shared, private=private, free_mib=free, memory_known=free is not None)
+
+
 def is_container_running(container):
     code, out = _docker_run("inspect", "--format", "{{.State.Running}}", container)
     return code == 0 and out == "true"
@@ -258,6 +269,8 @@ async def close_comfyui(comfy, abandon=False):
             break
         await asyncio.sleep(2)
     comfy._cancel_idle_kill()
+    if getattr(comfy,"protect_external",False) is True and comfy._comfyui_process is None:
+        return
     if comfy._comfyui_process is None and comfy._adopted_pid is None:
         # Another process may have started it. Adopt it only if its identity can be verified.
         pid = await asyncio.to_thread(comfy._find_listening_pid)
@@ -331,6 +344,10 @@ class _Scope:
         self.need_mb, self.background = need_mb, background
         self.active = False
         self.report = None
+        self.pause_s = 0
+
+
+RELEASE_ATTEMPTS = 30
 
 
 class GpuHandoff:
@@ -401,7 +418,9 @@ class GpuHandoff:
                 if self._users == 0:
                     await self._take_lock()
                 if self._state is None:
+                    begin = time.monotonic()
                     await self._pause_llm(scope)
+                    scope.pause_s = round(time.monotonic()-begin, 3)
             except BaseException:
                 if self._users == 0:
                     self._start_finishing(abandoned=False)
@@ -429,9 +448,13 @@ class GpuHandoff:
 
     async def _pause_llm(self, scope):
         container = await asyncio.to_thread(find_llm_container)
-        if container is None:
-            return
         free = await asyncio.to_thread(free_gpu_mb)
+        if free is None and scope.need_mb:
+            raise RuntimeError("Unknown VRAM availability. Deferred before GPU submission.")
+        if container is None:
+            if free is not None and free < scope.need_mb:
+                raise RuntimeError(f"Only {free} MiB available. No shared model can be paused. Check Docker and private instances.")
+            return
         if free is not None and free >= scope.need_mb:
             return
         await wait_until_idle(container, BACKGROUND_QUIET if scope.background else FOREGROUND_QUIET,
@@ -448,11 +471,12 @@ class GpuHandoff:
         if code:
             raise RuntimeError(f"The local LLM could not be paused, so nothing was generated: {out[-300:]}")
         self.state_file.write({**state, "stopped": True})
-        for _ in range(30):   # the driver returns memory shortly after the process exits
+        for _ in range(RELEASE_ATTEMPTS):   # the driver returns memory shortly after the process exits
             free = await asyncio.to_thread(free_gpu_mb)
-            if free is None or free >= scope.need_mb:
-                break
+            if free is not None and free >= scope.need_mb:
+                return
             await asyncio.sleep(1)
+        raise RuntimeError(f"Insufficient VRAM after pause ({free} MiB available). No job submitted.")
 
     def _adopt(self, state):
         self._state = state

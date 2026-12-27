@@ -4,6 +4,7 @@ import asset_core as core
 import studio
 import review
 import critique
+import joblog
 import shutil
 from prompt_rules import master_health
 import base64
@@ -28,7 +29,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 from comfy_client import ComfyUIClient
 from config import (COMFYUI_MAIN, COMFYUI_PYTHON, COMFYUI_URL, COMFYUI_INPUT_DIR,
                     COMFYUI_OUTPUT_DIR, COMFYUI_AUTO_KILL, LLM_HANDOFF)
-from gpu_handoff import GpuHandoff
+from gpu_handoff import GpuHandoff, gpu_status
 
 GRAPH = Path(__file__).parent / "workflows/api/pixal3d_image_to_model.json"
 COMFY = Path(COMFYUI_MAIN).parent
@@ -45,6 +46,8 @@ class LocalBackend(ComfyUIClient):
 
 
 comfy = LocalBackend(COMFYUI_URL)
+comfy.studio_jobs = True
+comfy.protect_external = True
 handoff = GpuHandoff(comfy)
 queue = asyncio.Lock()
 
@@ -94,6 +97,12 @@ def pixal3d_status() -> dict:
     return {"ready": not missing, "prompt_sources": master_health(), "missing_files": missing, "blender_available": BLENDER.is_file(),
             "output_folder": str(OUTPUT / DEST), "example_image": str(INPUT / "viking_wolf_rune_axe.png"),
             "quality": {"high": "1536 shape, 4K textures", "draft": "1024 shape, 2K textures"}}
+
+
+@app.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False))
+def gpu_status_local() -> dict:
+    """Check local VRAM and Docker handoff mode without starting anything."""
+    return gpu_status()
 
 
 @app.tool()
@@ -359,6 +368,7 @@ async def image_to_3d(image_path: str, quality: Literal["high", "draft"] = "high
     missing = missing_files(graph)
     if missing:
         raise FileNotFoundError("Missing Pixal3D files: " + ", ".join(missing))
+    queued_at = time.monotonic()
     async with queue:
         name, data, cutout = await asyncio.to_thread(prepare_image, path.resolve(), background)
         start = time.monotonic()
@@ -367,7 +377,9 @@ async def image_to_3d(image_path: str, quality: Literal["high", "draft"] = "high
                 name = await comfy.upload_image(data, name)
             configure(graph, name, cutout, quality, seed, drop_parts_below)
             history = await comfy.run_workflow_and_wait(graph, timeout=1800)
+            workflow_end = time.monotonic()
             glb, tris = read_result(history, graph["322"]["inputs"]["filename_prefix"])
+        restored = time.monotonic()
         raw = glb
         result = {"glb_path": str(glb), "raw_glb_path": str(raw), "triangles": tris, "quality": quality,
                   "background": "remove" if cutout else "alpha", "elapsed_seconds": round(time.monotonic()-start, 1)}
@@ -394,6 +406,13 @@ async def image_to_3d(image_path: str, quality: Literal["high", "draft"] = "high
                 result["blend_path"] = str(await asyncio.to_thread(save_project, glb))
             except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
                 result["blender_error"] = f"GLB saved, Blender import failed: {exc}"
+        key = history.get("_job_id") if isinstance(history,dict) else None
+        timing = dict(pause=getattr(session,"pause_s",0), queue=round(start-queued_at,3), generation=round(workflow_end-start,3),
+                      restoration=round(restored-workflow_end,3), blender=round(time.monotonic()-restored,3),
+                      total=round(time.monotonic()-queued_at,3))
+        result.update(job_id=key, timing_s=timing)
+        joblog.update(key,status="partial" if "preview_error" in result or "blender_error" in result else "complete",
+                      **{k:v for k,v in result.items() if k.endswith("_path") or k=="timing_s"})
         recipe = dict(result, source=str(path), source_hash=core.digest(path), model="Pixal3D",
                       graph_hash=hashlib.sha256(json.dumps(graph, sort_keys=True).encode()).hexdigest(),
                       graph_file_hash=core.digest(GRAPH), seed_offset=seed, drop_parts_below=drop_parts_below,
@@ -414,6 +433,7 @@ async def image_to_3d(image_path: str, quality: Literal["high", "draft"] = "high
 studio.register(app, run_blender)
 review.register(app, run_blender)
 critique.register(app, run_blender)
+joblog.register(app, comfy, OUTPUT, read_result, preview_model, rotate_glb, save_project)
 
 
 if __name__ == "__main__":

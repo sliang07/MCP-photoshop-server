@@ -99,6 +99,8 @@ _HTTP_HOST = os.getenv("MCP_HTTP_HOST", "127.0.0.1")
 
 app = FastMCP("mcp-photoshop-server", instructions=GPU_BATCH_RULE, host=_HTTP_HOST, transport_security=_TRANSPORT_SECURITY)
 comfy = ComfyUIClient(COMFYUI_URL)
+comfy.studio_jobs = True
+comfy.protect_external = True
 sessions = SessionManager()
 handoff = GpuHandoff(comfy)  # pauses the local LLM only while enabled (see __main__)
 
@@ -1341,7 +1343,7 @@ async def _job_gpu_session(inputs):
         yield
 
 
-generation_jobs = GenerationJobs(_generate_job_item, _job_gpu_session)
+generation_jobs = GenerationJobs(_generate_job_item, _job_gpu_session, persist=True)
 
 
 @app.tool("submit_generation_job")

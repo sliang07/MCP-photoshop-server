@@ -34,6 +34,14 @@ async def main(config, revision):
             "export_asset",
             "rig_character",
             "assemble_scene",
+            "video_status",
+            "video_job",
+            "generate_video",
+            "video_batch",
+            "storyboard_video",
+            "review_video",
+            "blender_to_video",
+            "draft_with_gemma",
         }
         assert required.issubset(names), sorted(required.difference(names))
 
@@ -54,6 +62,11 @@ async def main(config, revision):
         assert info["sha256"] == checkpoint["sha256"]
         print("Stdio verification", info["summary"], flush=True)
         assert "jobs" in await call("recover_job")
+        video = await call("video_status", include_prompt_guide=True)
+        assert video["ffmpeg"] and video["handoff_enabled"] and all(video["models"].values())
+        assert video["video_guide"]["text"].strip() and video["fps"] == 24
+        assert "jobs" in await call("video_job")
+        print("H3 stdio, model files, handoff, video guide and job list OK", flush=True)
 
 
 if __name__ == "__main__":

@@ -416,6 +416,10 @@ def register(app, client, handoff, queue, output, input_dir):
         import gpu_handoff
 
         guide = prompt_guide()
+        guide["scope"] = (
+            "Writing reference only. Its interview and prompt-only instructions describe the standalone writer. "
+            "For rendering use the user's request and the actual MCP capabilities."
+        )
         if include_prompt_guide and guide["available"]:
             guide["text"] = Path(guide["path"]).read_text("utf-8-sig")
         root = Path(config.COMFYUI_MAIN).parent / "models"
@@ -443,7 +447,9 @@ def register(app, client, handoff, queue, output, input_dir):
     runtime.register(app, engine)
     video_batch.register(app, engine)
     video_review.register(app, engine)
-    import video_story
+    import video_story, video_gemma
+
+    video_gemma.register(app, engine)
 
     video_story.register(app, engine)
     return engine

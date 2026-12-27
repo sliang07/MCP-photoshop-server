@@ -1,0 +1,310 @@
+"""Claude Code's local Pixal3D tools. Reuse the Photoshop server's ComfyUI and GPU lifecycle."""
+import asyncio
+import base64
+import hashlib
+import io
+import json
+import logging
+import os
+import struct
+import subprocess
+import tempfile
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Literal
+from urllib.parse import urlsplit
+
+from mcp.server.fastmcp import FastMCP
+from mcp.types import ImageContent, TextContent, ToolAnnotations
+from PIL import Image, ImageDraw, ImageFont, ImageOps
+
+from comfy_client import ComfyUIClient
+from config import (COMFYUI_MAIN, COMFYUI_PYTHON, COMFYUI_URL, COMFYUI_INPUT_DIR,
+                    COMFYUI_OUTPUT_DIR, COMFYUI_AUTO_KILL, LLM_HANDOFF)
+from gpu_handoff import GpuHandoff
+
+GRAPH = Path(__file__).parent / "workflows/api/pixal3d_image_to_model.json"
+COMFY = Path(COMFYUI_MAIN).parent
+INPUT = Path(COMFYUI_INPUT_DIR or COMFY / "input")
+OUTPUT = Path(COMFYUI_OUTPUT_DIR or COMFY / "output")
+BLENDER = Path(os.environ.get("PIXAL3D_BLENDER", "blender.exe"))
+DEST = Path("3d/Pixal3D")
+
+
+class LocalBackend(ComfyUIClient):
+    def _get_process_identity(self, pid):
+        # Never adopt a ComfyUI that the user or another client started.
+        return None
+
+
+comfy = LocalBackend(COMFYUI_URL)
+handoff = GpuHandoff(comfy)
+queue = asyncio.Lock()
+
+
+@asynccontextmanager
+async def lifespan(_):
+    try:
+        yield {}
+    finally:
+        if COMFYUI_AUTO_KILL and comfy._comfyui_process is not None:
+            await comfy._idle_kill_guarded()
+        await comfy.close()
+
+
+app = FastMCP(
+    "pixal3d",
+    instructions="Use image_to_3d for a textured 3D model from a local image. "
+                 "For a Photoshop canvas, first export it as a PNG. The tool starts ComfyUI "
+                 "as needed. Pass save_blend=true for a separate Blender project. "
+                 "Look at the returned preview and any warning before you report the file paths. "
+                 "Do not resubmit while generation runs. "
+                 "If claude-local reports insufficient GPU memory, use the normal Glimmer "
+                 "server on port 11434 before starting a new claude-local session.",
+    lifespan=lifespan,
+)
+
+
+def load_graph():
+    return json.loads(GRAPH.read_text(encoding="utf-8"))
+
+
+def missing_files(graph):
+    files = [Path(COMFYUI_MAIN), Path(COMFYUI_PYTHON)]
+    for node in graph.values():
+        for key, folder in (("unet_name", "diffusion_models"), ("vae_name", "vae"),
+                            ("clip_name", "clip_vision"), ("bg_removal_name", "background_removal"),
+                            ("model_name", "geometry_estimation")):
+            if key in node["inputs"]:
+                files.append(COMFY / "models" / folder / node["inputs"][key])
+    return [str(p) for p in files if not p.is_file() or not p.stat().st_size]
+
+
+@app.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False))
+def pixal3d_status() -> dict:
+    """Check installed Pixal3D files, output location and Blender without starting a GPU job."""
+    missing = missing_files(load_graph())
+    return {"ready": not missing, "missing_files": missing, "blender_available": BLENDER.is_file(),
+            "output_folder": str(OUTPUT / DEST), "example_image": str(INPUT / "viking_wolf_rune_axe.png"),
+            "quality": {"high": "1536 shape, 4K textures", "draft": "1024 shape, 2K textures"}}
+
+
+def prepare_image(path, background):
+    if not path.is_file():
+        raise FileNotFoundError(f"Cannot find the local image at {path}")
+    with Image.open(path) as source:
+        image = ImageOps.exif_transpose(source).convert("RGBA")
+        alpha = image.getchannel("A").histogram()
+        if alpha[0] == sum(alpha):
+            raise ValueError("Image is entirely transparent.")
+        # Generated images can have a few alpha levels missing everywhere. That is not a cut-out,
+        # and skipping removal would build the backdrop into the model.
+        clear = sum(alpha[:128]) / sum(alpha)
+        if background == "alpha" and not clear:
+            raise ValueError("The image has no transparency. Use background='auto' for a photo.")
+        cutout = background == "remove" or (background == "auto" and clear < 0.05)
+        # Reuse a ComfyUI input directly. Otherwise upload a lossless local copy without metadata.
+        if path.parent == INPUT.resolve() and source.format in ("PNG", "JPEG", "WEBP"):
+            return path.name, None, cutout
+        buf = io.BytesIO()
+        image.info.clear()
+        image.save(buf, format="PNG")
+    data = buf.getvalue()
+    return "pixal3d_" + hashlib.sha256(data).hexdigest()[:20] + ".png", data, cutout
+
+
+def configure(graph, name, cutout, quality, seed):
+    graph["122"]["inputs"]["image"] = name
+    graph["248"]["inputs"]["switch"] = cutout
+    if quality == "draft":
+        graph["94"]["inputs"]["target_resolution"] = 1024
+        graph["241"]["inputs"].update({"resolution": 512, "sign_mode.drop_inverted_components": False})
+        graph["186"]["inputs"]["target_face_count"] = 200000
+        graph["288"]["inputs"]["value"] = 2048
+    if seed is not None:
+        for node in graph.values():
+            if node["class_type"] == "KSampler":
+                node["inputs"]["seed"] = (node["inputs"]["seed"] + seed) % (2**63)
+    # A unique prefix avoids overlapping outputs and a cached save on an identical repeat.
+    graph["322"]["inputs"]["filename_prefix"] = f"{DEST.as_posix()}/Pixal3D_{time.time_ns()}"
+
+
+def read_result(history, prefix):
+    files = (history or {}).get("outputs", {}).get("322", {}).get("3d", [])
+    if len(files) != 1 or files[0].get("type") != "output":
+        raise RuntimeError("ComfyUI did not return a saved Pixal3D model.")
+    item = files[0]
+    path = (OUTPUT / item.get("subfolder", "") / item["filename"]).resolve()
+    if (path.parent != (OUTPUT / DEST).resolve() or path.suffix.lower() != ".glb"
+            or not path.name.startswith(Path(prefix).name + "_")):
+        raise ValueError("Unexpected ComfyUI output path.")
+    with path.open("rb") as file:
+        magic, version, total, size, kind = struct.unpack("<4s4I", file.read(20))
+        if (magic, version, total, kind) != (b"glTF", 2, path.stat().st_size, 0x4E4F534A) or size > total - 20:
+            raise ValueError("Invalid GLB header.")
+        doc = json.loads(file.read(size))
+    tris = sum(doc["accessors"][p["indices"]]["count"] // 3
+               for mesh in doc["meshes"] for p in mesh["primitives"])
+    if not tris or not doc.get("images"):
+        raise ValueError("Expected a textured mesh in the GLB.")
+    return path, tris
+
+
+def run_blender(code, *args):
+    done = subprocess.run([str(BLENDER), "--background", "--factory-startup", "--disable-autoexec",
+                           "--python-exit-code", "1", "--python-expr", code, "--", *map(str, args)],
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          timeout=240, creationflags=subprocess.CREATE_NO_WINDOW)
+    output = done.stdout.decode("utf-8", "replace")
+    if done.returncode:
+        raise RuntimeError(output[-600:])
+    return output
+
+
+def save_project(glb):
+    blend = glb.with_suffix(".blend")
+    if blend.exists():
+        raise FileExistsError(blend)
+    code = """
+import bpy, sys
+bpy.ops.wm.read_factory_settings(use_empty=True)
+bpy.ops.import_scene.gltf(filepath=sys.argv[-2], import_pack_images=True, merge_vertices=True)
+mesh = next(o for o in bpy.context.scene.objects if o.type == 'MESH')
+assert mesh.data.uv_layers and mesh.data.materials and mesh.data.polygons
+for image in bpy.data.images:
+    if image.source == 'FILE' and not image.packed_file:
+        image.pack()
+bpy.ops.wm.save_as_mainfile(filepath=sys.argv[-1], compress=True)
+"""
+    output = run_blender(code, glb, blend)
+    if not blend.is_file() or not blend.stat().st_size:
+        raise RuntimeError(output[-600:])
+    return blend
+
+
+def preview_model(glb):
+    """Save one picture of the model from four sides. Return its path and the faces in each separate part."""
+    # Merging matters: a GLB splits vertices at texture seams, which would count as thousands of parts.
+    code = """
+import bpy, json, math, os, sys
+from collections import Counter
+from mathutils import Vector
+bpy.ops.wm.read_factory_settings(use_empty=True)
+bpy.ops.import_scene.gltf(filepath=sys.argv[-2], merge_vertices=True)
+scene = bpy.context.scene
+obj = next(o for o in scene.objects if o.type == 'MESH')
+root = list(range(len(obj.data.vertices)))
+def find(i):
+    while root[i] != i:
+        root[i] = root[root[i]]
+        i = root[i]
+    return i
+for edge in obj.data.edges:
+    a, b = edge.vertices
+    root[find(a)] = find(b)
+parts = Counter(find(face.vertices[0]) for face in obj.data.polygons)
+print('PIXAL3D_PARTS ' + json.dumps(sorted(parts.values(), reverse=True)))
+corners = [obj.matrix_world @ Vector(c) for c in obj.bound_box]
+low, high = (Vector([pick(c[i] for c in corners) for i in range(3)]) for pick in (min, max))
+data = bpy.data.cameras.new('preview')
+data.type, data.ortho_scale = 'ORTHO', max(high - low) * 1.08
+camera = scene.camera = bpy.data.objects.new('preview', data)
+scene.collection.objects.link(camera)
+scene.render.engine = 'BLENDER_WORKBENCH'
+scene.display.shading.light, scene.display.shading.color_type = 'STUDIO', 'TEXTURE'
+scene.view_settings.view_transform = 'Standard'
+scene.render.film_transparent = True
+scene.render.resolution_x = scene.render.resolution_y = 512
+for name, angle in (('front', -90), ('right', 0), ('back', 90), ('left', 180)):
+    side = Vector((math.cos(math.radians(angle)), math.sin(math.radians(angle)), 0))
+    camera.location = (low + high) / 2 + side * 10
+    camera.rotation_euler = (-side).to_track_quat('-Z', 'Y').to_euler()
+    scene.render.filepath = os.path.join(sys.argv[-1], name + '.png')
+    bpy.ops.render.render(write_still=True)
+"""
+    preview = glb.with_name(glb.stem + "_preview.jpg")
+    with tempfile.TemporaryDirectory() as folder:
+        output = run_blender(code, glb, folder)
+        sheet = Image.new("RGB", (1024, 1024), (225, 225, 225))
+        draw = ImageDraw.Draw(sheet)
+        for i, name in enumerate(("front", "right", "back", "left")):
+            corner = (i % 2 * 512, i // 2 * 512)
+            with Image.open(Path(folder, name + ".png")) as view:
+                view = view.convert("RGBA")
+            sheet.paste(view, corner, view)
+            draw.text((corner[0] + 12, corner[1] + 8), name, (40, 40, 40), ImageFont.load_default(22))
+        sheet.save(preview, quality=88)
+    line = next((line for line in output.splitlines() if line.startswith("PIXAL3D_PARTS ")), None)
+    if line is None:
+        raise RuntimeError(output[-600:])
+    return preview, json.loads(line.split(" ", 1)[1])
+
+
+def describe_parts(faces):
+    report = {"parts": len(faces), "largest_part_percent": round(100 * faces[0] / sum(faces), 1)}
+    large = sum(count >= 0.01 * sum(faces) for count in faces)
+    if large > 1:
+        report["warning"] = (f"The model is in {large} large separate pieces. Check the preview for a "
+                             "leftover backdrop or a floating part before using it.")
+    return report
+
+
+@app.tool(annotations=ToolAnnotations(destructiveHint=False, openWorldHint=False))
+async def image_to_3d(image_path: str, quality: Literal["high", "draft"] = "high",
+                      background: Literal["auto", "remove", "alpha"] = "auto",
+                      save_blend: bool = False, seed: int | None = None):
+    """Generate a textured GLB mesh from one local image using Pixal3D in ComfyUI.
+    Supply an absolute Windows path. High uses 4K textures, draft uses 2K.
+    Auto keeps the transparency of a real cut-out and removes the background of anything else.
+    Returns a picture of the model from four sides. Look at it for a leftover backdrop, holes, broken
+    or floating pieces, and tell the user what you see. Set save_blend for a separate
+    packed Blender project without changing an open scene. A different seed varies the result.
+    Wait several minutes for the returned paths. Uses the same GPU handoff settings as Photoshop.
+    """
+    if urlsplit(COMFYUI_URL).hostname not in ("127.0.0.1", "localhost", "::1"):
+        raise ValueError("Pixal3D needs the local ComfyUI server.")
+    path = Path(image_path).expanduser()
+    if not path.is_absolute() or str(path).startswith("\\\\"):
+        raise ValueError("Supply an absolute local image path.")
+    if save_blend and not BLENDER.is_file():
+        raise FileNotFoundError("Blender is missing. Check PIXAL3D_BLENDER or set save_blend=false.")
+    graph = load_graph()
+    missing = missing_files(graph)
+    if missing:
+        raise FileNotFoundError("Missing Pixal3D files: " + ", ".join(missing))
+    async with queue:
+        name, data, cutout = await asyncio.to_thread(prepare_image, path.resolve(), background)
+        start = time.monotonic()
+        async with handoff.scope(20000 if quality == "high" else 16000) as session:
+            if data is not None:
+                name = await comfy.upload_image(data, name)
+            configure(graph, name, cutout, quality, seed)
+            history = await comfy.run_workflow_and_wait(graph, timeout=1800)
+            glb, tris = read_result(history, graph["322"]["inputs"]["filename_prefix"])
+        result = {"glb_path": str(glb), "triangles": tris, "quality": quality,
+                  "background": "remove" if cutout else "alpha", "elapsed_seconds": round(time.monotonic()-start, 1)}
+        if session and session.report:
+            result["gpu_handoff"] = session.report
+        if save_blend:
+            try:
+                result["blend_path"] = str(await asyncio.to_thread(save_project, glb))
+            except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+                result["blender_error"] = f"GLB saved, Blender import failed: {exc}"
+        picture = []
+        try:
+            preview, faces = await asyncio.to_thread(preview_model, glb)
+            result.update(preview_path=str(preview), **describe_parts(faces))
+            picture = [ImageContent(type="image", mimeType="image/jpeg",
+                                    data=base64.b64encode(preview.read_bytes()).decode("ascii"))]
+        except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+            result["preview_error"] = f"GLB saved, preview failed: {exc}"
+        return [TextContent(type="text", text=json.dumps(result)), *picture]
+
+
+if __name__ == "__main__":
+    # The shared client checks for a SaveImage node. This server writes only Save3D outputs.
+    logging.getLogger("comfy_client").addFilter(
+        lambda record: record.msg != "no SaveImage outputs found in this workflow.")
+    handoff.enabled = LLM_HANDOFF
+    app.run(transport="stdio")

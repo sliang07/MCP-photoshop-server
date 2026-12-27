@@ -5,6 +5,7 @@ import studio
 import review
 import critique
 import joblog
+import sources
 import shutil
 from prompt_rules import master_health
 import base64
@@ -136,8 +137,9 @@ def prepare_image(path, background):
 
 
 def configure(graph, name, cutout, quality, seed, drop_parts_below=3):
-    graph["122"]["inputs"]["image"] = name
-    graph["248"]["inputs"]["switch"] = cutout
+    if "122" in graph:
+        graph["122"]["inputs"]["image"] = name
+        graph["248"]["inputs"]["switch"] = cutout
     graph["241"]["inputs"]["drop_small_components"] = drop_parts_below / 100
     if quality == "draft":
         graph["94"]["inputs"]["target_resolution"] = 1024
@@ -344,7 +346,9 @@ def describe_parts(faces):
 async def image_to_3d(image_path: str, quality: Literal["high", "draft"] = "high",
                       background: Literal["auto", "remove", "alpha"] = "auto",
                       save_blend: bool = False, seed: int | None = None, level: bool = True,
-                      drop_parts_below: float = 3):
+                      drop_parts_below: float = 3, smooth_iters: int = 20,
+                      extra_views: dict[str,str] | None = None, fov: float = 20.0,
+                      identity_checked: bool = False):
     """Generate a textured GLB mesh from one local image using Pixal3D in ComfyUI.
     Supply an absolute Windows path. High uses 4K textures, draft uses 2K.
     Auto keeps the transparency of a real cut-out and removes the background of anything else.
@@ -353,8 +357,13 @@ async def image_to_3d(image_path: str, quality: Literal["high", "draft"] = "high
     packed Blender project without changing an open scene. A different seed varies the result.
     level turns a model with a clear flat base upright. drop_parts_below removes loose pieces smaller
     than this percentage of the main one (0 to 50). Lower it, or use 0, if a small separate part goes missing.
+    Optional extra_views maps left/back/right to square, equal-scale views matching image_path (front).
+    Use Blender preview labels (left is the camera at -X, right at +X). The node sockets are translated internally.
+    Confirm identity_checked only after visual comparison. Use alpha or black backgrounds and matching FOV.
     Wait several minutes for the returned paths. Uses the same GPU handoff settings as Photoshop.
     """
+    if not 0 <= smooth_iters <= 20:
+        raise ValueError("Smoothing must be within 0 to 20")
     if urlsplit(COMFYUI_URL).hostname not in ("127.0.0.1", "localhost", "::1"):
         raise ValueError("Pixal3D needs the local ComfyUI server.")
     path = Path(image_path).expanduser()
@@ -364,16 +373,33 @@ async def image_to_3d(image_path: str, quality: Literal["high", "draft"] = "high
         raise ValueError("drop_parts_below must be between 0 and 50 percent.")
     if save_blend and not BLENDER.is_file():
         raise FileNotFoundError("Blender is missing. Check PIXAL3D_BLENDER or set save_blend=false.")
-    graph = load_graph()
+    graph_file = GRAPH
+    views = {}
+    if extra_views:
+        graph_file = GRAPH.with_name("pixal3d_multiview.json")
+        graph, views = sources.multi(graph_file,path,extra_views,fov,identity_checked)
+    else:
+        graph = load_graph()
+    graph["241"]["inputs"]["smooth_iters"] = smooth_iters
     missing = missing_files(graph)
     if missing:
         raise FileNotFoundError("Missing Pixal3D files: " + ", ".join(missing))
     queued_at = time.monotonic()
     async with queue:
-        name, data, cutout = await asyncio.to_thread(prepare_image, path.resolve(), background)
+        source_hash = core.digest(path)
+        name, data, cutout = ("", None, False) if views else await asyncio.to_thread(prepare_image, path.resolve(), background)
         start = time.monotonic()
         async with handoff.scope(20000 if quality == "high" else 16000) as session:
-            if data is not None:
+            if views:
+                await comfy.start_comfyui()
+                info=await comfy.get_object_info()
+                schema=info.get("Pixal3DMultiViewConditioning",{}).get("input",{}).get("optional",{})
+                if not set(views).issubset(schema):
+                    raise RuntimeError("Multi-view schema unavailable. Use the single-image graph.")
+                for view,(node,payload) in views.items():
+                    filename="orbit_"+hashlib.sha256(payload).hexdigest()[:24]+".png"
+                    graph[node]["inputs"]["image"] = await comfy.upload_image(payload, filename)
+            elif data is not None:
                 name = await comfy.upload_image(data, name)
             configure(graph, name, cutout, quality, seed, drop_parts_below)
             history = await comfy.run_workflow_and_wait(graph, timeout=1800)
@@ -382,7 +408,7 @@ async def image_to_3d(image_path: str, quality: Literal["high", "draft"] = "high
         restored = time.monotonic()
         raw = glb
         result = {"glb_path": str(glb), "raw_glb_path": str(raw), "triangles": tris, "quality": quality,
-                  "background": "remove" if cutout else "alpha", "elapsed_seconds": round(time.monotonic()-start, 1)}
+                  "background": "multi_black" if views else "remove" if cutout else "alpha", "elapsed_seconds": round(time.monotonic()-start, 1)}
         if session and session.report:
             result["gpu_handoff"] = session.report
         picture = []
@@ -413,9 +439,12 @@ async def image_to_3d(image_path: str, quality: Literal["high", "draft"] = "high
         result.update(job_id=key, timing_s=timing)
         joblog.update(key,status="partial" if "preview_error" in result or "blender_error" in result else "complete",
                       **{k:v for k,v in result.items() if k.endswith("_path") or k=="timing_s"})
-        recipe = dict(result, source=str(path), source_hash=core.digest(path), model="Pixal3D",
+        recipe = dict(result, source=str(path), source_hash=source_hash, model="Pixal3D",
                       graph_hash=hashlib.sha256(json.dumps(graph, sort_keys=True).encode()).hexdigest(),
-                      graph_file_hash=core.digest(GRAPH), seed_offset=seed, drop_parts_below=drop_parts_below,
+                      graph_file_hash=core.digest(graph_file), views=extra_views,
+                      view_hashes={k: hashlib.sha256(v[1]).hexdigest() for k,v in views.items()},
+                      view_nodes={k:v[0] for k,v in views.items()}, fov=fov if views else None,
+                      seed_offset=seed, drop_parts_below=drop_parts_below,
                       smooth_iters=graph["241"]["inputs"]["smooth_iters"],
                       seeds={k:v["inputs"]["seed"] for k,v in graph.items() if v["class_type"]=="KSampler"},
                       prompt_id=history.get("_prompt_id") if isinstance(history,dict) else None,
@@ -427,6 +456,16 @@ async def image_to_3d(image_path: str, quality: Literal["high", "draft"] = "high
             result["recipe"] = str(glb.with_suffix(".recipe.json"))
         except OSError as error:
             result["recipe_error"] = str(error)
+        if save_blend and result.get("blend_path") and os.getenv("STUDIO_CHECKPOINTS","1")!="0":
+            try:
+                if core.digest(path) != source_hash:
+                    raise ValueError("Source changed during generation")
+                registered = await asyncio.to_thread(studio.save_revision, run_blender, glb,
+                                                      note="Initial Pixal3D import", reference=str(path))
+                result.update(revision=registered["revision"], checkpoint=registered["file"])
+            except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
+                result["checkpoint_error"]=str(error)
+        result["timing_s"]["total"] = round(time.monotonic()-queued_at,3)
         return [TextContent(type="text", text=json.dumps(result)), *picture]
 
 
@@ -434,6 +473,7 @@ studio.register(app, run_blender)
 review.register(app, run_blender)
 critique.register(app, run_blender)
 joblog.register(app, comfy, OUTPUT, read_result, preview_model, rotate_glb, save_project)
+sources.register(app, comfy, handoff, image_to_3d, run_blender)
 
 
 if __name__ == "__main__":

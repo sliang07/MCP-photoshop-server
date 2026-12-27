@@ -17,9 +17,9 @@ The legacy Flux.1-era tools (`img2img`, `character_transform`, `inpaint`, `contr
 
 Reconnect the MCP server after saving any in-memory work to load the new tools.
 
-Idle shutdown starts after a backend availability check or the end of a workflow/upload, including failures and cancellation. It preserves an existing timer rather than postponing it on every status probe. An empty queue permits stopping this MCP's own backend or an adopted local process whose executable, main script and creation time match the configured ComfyUI; busy or unknown queue state defers shutdown. Unrelated listeners and remote backends are not adopted.
+Idle shutdown starts after a backend availability check or the end of a workflow or upload. The configured servers stop only a backend they started. A busy or unknown queue defers idle shutdown.
 
-The timer lives in the MCP process: keep that process running through the idle interval. After an MCP restart, an active backend check can adopt and clean up a verified orphan. To check whether ComfyUI stayed off, use `get_comfyui_status(start_if_needed=False)`; the default status check starts it again.
+The timer lives in the MCP process: keep that process running through the idle interval. The configured Photoshop and Pixal3D servers leave externally started sessions running. To check whether ComfyUI stayed off, use `get_comfyui_status(start_if_needed=False)`; the default status check starts it again.
 
 ComfyUI does not need to be running beforehand. Call the requested generation/editing tool directly; it starts ComfyUI and waits for readiness. `get_comfyui_status` and `get_editing_capabilities` also start it by default. Pass `start_if_needed=False` only for a passive check. A stopped backend is normal with the five-second idle shutdown; it does not mean the tools are unavailable. Startup messages stay out of the MCP protocol stream.
 
@@ -114,7 +114,7 @@ Semantic requirements—intent, lighting, composition, character identity, suita
 - `get_job_status`, `list_jobs` — Read completed-image counts, current item, results, and exported paths
 - `cancel_job` — Let the current image finish and export, then skip remaining images; other jobs are unaffected
 
-Background jobs and their status belong to one MCP server process. They survive an HTTP client disconnect while that process remains running; closing a stdio server or restarting the server loses the worker and status. Already exported files remain. Background jobs run serially and do not interrupt unrelated ComfyUI work. Use the returned job ID with the same server instance.
+Background jobs run serially in the submitting MCP process. A restart stops the worker. The job ID still retrieves the last saved status, seeds and exported paths when the local job journal is enabled. If status is `check`, reconcile pending work using the Pixal3D `recover_job` tool before submitting anything else.
 
 ### Deterministic Editing (Pillow — no GPU needed)
 - `crop`, `resize` — Transform every layer and mask; aspect-preserving resize centers the fitted document in transparent padding
@@ -160,6 +160,8 @@ For reusable AI masks: create a selection, call `export_mask(path="selection.png
 ### System
 - `get_comfyui_status` — Check ComfyUI connection (starts it by default; `start_if_needed=False` for a passive check)
 - `clear_vram` — Free GPU memory
+
+See [Glimmer Studio](STUDIO.md) for the local 3D workflow, recovery tools and regression tests.
 
 ### GPU handoff with a local LLM
 

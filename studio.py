@@ -1,4 +1,5 @@
 """Project revisions. Immutable checkpoints, replaceable pointers and disposable working files."""
+
 import json
 import os
 import re
@@ -51,9 +52,19 @@ def save_revision(run, path, parent="", target="", scene="", note="", reference=
     target = target or old.get("target", "")
     scene = scene or old.get("scene", "")
     asset = old.get("asset", uid())
-    info = dict(asset=asset, revision=key, parent=parent, note=note, created=time.time(),
-                target=target, scene=scene, source=str(src), source_hash=core.digest(src),
-                operation=operation, state="building")
+    info = dict(
+        asset=asset,
+        revision=key,
+        parent=parent,
+        note=note,
+        created=time.time(),
+        target=target,
+        scene=scene,
+        source=str(src),
+        source_hash=core.digest(src),
+        operation=operation,
+        state="building",
+    )
     meta = directory / "revision.json"
     core.atomic(meta, info)
     try:
@@ -62,6 +73,14 @@ def save_revision(run, path, parent="", target="", scene="", note="", reference=
             recipe = src.with_suffix(".recipe.json")
             if recipe.exists():
                 info["recipe"] = read(recipe)
+                raw = info["recipe"].get("raw_glb_path")
+                if (
+                    raw
+                    and Path(raw).parent.resolve() == src.parent
+                    and Path(raw).suffix == ".glb"
+                    and Path(raw) != src
+                ):
+                    shutil.copyfile(core.local(raw, (".glb",)), directory / "raw.glb")
         if reference:
             ref = core.local(reference, IMAGES)
             info["reference_hash"] = core.digest(ref)
@@ -70,12 +89,23 @@ def save_revision(run, path, parent="", target="", scene="", note="", reference=
             dest = directory / ("source" + ref.suffix.lower())
             shutil.copyfile(ref, dest)
             info["reference"] = str(dest)
-        for field in ("reference", "reference_hash", "recipe"):
+            if ref.with_suffix(".generation.json").exists():
+                info["image_recipe"] = read(ref.with_suffix(".generation.json"))
+        for field in ("reference", "reference_hash", "recipe", "image_recipe"):
             if field in old:
                 info.setdefault(field, old[field])
         dest = directory / "checkpoint.blend"
-        saved = core.blender(run, "checkpoint", path=str(src), target=target, scene=scene,
-                             asset=asset, revision=key, output=str(dest), operation=operation)
+        saved = core.blender(
+            run,
+            "checkpoint",
+            path=str(src),
+            target=target,
+            scene=scene,
+            asset=asset,
+            revision=key,
+            output=str(dest),
+            operation=operation,
+        )
         if core.digest(src) != info["source_hash"]:
             raise ValueError("Input changed during checkpoint")
         info.update(state="verified", sha256=core.digest(dest), **saved)
@@ -121,18 +151,36 @@ def register(app, run):
     from mcp.types import ToolAnnotations
 
     @app.tool(annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False))
-    def inspect_asset(path: str = "", revision: str = "", scene: str = "", target: str = "",
-                      purpose: Literal["display", "game", "rigged"] = "display",
-                      height_m: float | None = None, reference_dimensions: list[float] | None = None,
-                      intersections: bool = False) -> dict:
+    def inspect_asset(
+        path: str = "",
+        revision: str = "",
+        scene: str = "",
+        target: str = "",
+        purpose: Literal["display", "game", "rigged"] = "display",
+        height_m: float | None = None,
+        reference_dimensions: list[float] | None = None,
+        intersections: bool = False,
+    ) -> dict:
         """Inspect trusted local GLB or Blender file, or a revision. For mixed files specify scene and target name/ID or * for all meshes. Counts are evidence, never repair instructions."""
-        return measure(run, source(path, revision, scene, target), purpose=purpose, height_m=height_m,
-                       reference_dimensions=reference_dimensions, intersections=intersections)
+        return measure(
+            run,
+            source(path, revision, scene, target),
+            purpose=purpose,
+            height_m=height_m,
+            reference_dimensions=reference_dimensions,
+            intersections=intersections,
+        )
 
     @app.tool()
-    def asset_revision(action: Literal["checkpoint", "restore", "accept", "show", "history"],
-                       revision: str = "", path: str = "", target: str = "", scene: str = "",
-                       note: str = "", reference: str = "") -> dict:
+    def asset_revision(
+        action: Literal["checkpoint", "restore", "accept", "show", "history"],
+        revision: str = "",
+        path: str = "",
+        target: str = "",
+        scene: str = "",
+        note: str = "",
+        reference: str = "",
+    ) -> dict:
         """Checkpoint a trusted GLB/Blender file. For child checkpoints give parent revision. Restore creates a working_file. Only accept verified improvements. Never edit checkpoint.blend directly."""
         if action == "checkpoint":
             return save_revision(run, path, revision, target, scene, note, reference)

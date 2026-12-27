@@ -1,4 +1,5 @@
 """File boundaries, fingerprints and Blender import shared by live and offline tools."""
+
 import hashlib
 import inspect
 import json
@@ -46,18 +47,22 @@ def atomic(path, data):
 def import_glb(path, asset, revision):
     """Also emitted as ordinary bpy code for execute_blender_code in safe mode."""
     import bpy
+
     scene = bpy.context.scene
     groups = [c for c in bpy.data.collections if c.get("studio_revision") == revision]
     tagged = [o for o in bpy.data.objects if o.get("studio_revision") == revision]
     if groups or tagged:
-        if (len(groups) != 1 or groups[0] not in list(scene.collection.children_recursive)
-                or groups[0].get("studio_asset") != asset
-                or len(tagged) != groups[0].get("studio_count")
-                or set(tagged) != set(groups[0].all_objects)
-                or len(set(o.get("studio_id") for o in tagged)) != len(tagged)):
+        if (
+            len(groups) != 1
+            or groups[0] not in list(scene.collection.children_recursive)
+            or groups[0].get("studio_asset") != asset
+            or len(tagged) != groups[0].get("studio_count")
+            or set(tagged) != set(groups[0].all_objects)
+            or len(set(o.get("studio_id") for o in tagged)) != len(tagged)
+        ):
             raise ValueError("Ambiguous or incomplete revision: " + str([o.name for o in tagged]))
         return tagged
-    if bpy.context.mode != 'OBJECT':
+    if bpy.context.mode != "OBJECT":
         raise ValueError("Switch to Object mode before importing")
     prior = set(bpy.data.objects)
     old_active = bpy.context.view_layer.objects.active
@@ -65,7 +70,7 @@ def import_glb(path, asset, revision):
     try:
         result = bpy.ops.import_scene.gltf(filepath=path, merge_vertices=True, import_pack_images=True)
         new = [o for o in bpy.data.objects if o not in prior]
-        if 'FINISHED' not in result or not any(o.type == 'MESH' for o in new):
+        if "FINISHED" not in result or not any(o.type == "MESH" for o in new):
             raise ValueError("No mesh was imported")
         group = bpy.data.collections.new("Asset " + revision[:12])
         scene.collection.children.link(group)
@@ -89,9 +94,11 @@ def import_glb(path, asset, revision):
 def import_code(path, revision=None, asset=None):
     p = local(path, (".glb",))
     revision = revision or digest(p)
-    return (inspect.getsource(import_glb) +
-            f"\nitems = import_glb({str(p)!r}, {asset or revision!r}, {revision!r})\n"
-            "print([(obj.name, obj.get('studio_id')) for obj in items])\n")
+    return (
+        inspect.getsource(import_glb)
+        + f"\nitems = import_glb({str(p)!r}, {asset or revision!r}, {revision!r})\n"
+        "print([(obj.name, obj.get('studio_id')) for obj in items])\n"
+    )
 
 
 def blender(run, action, **params):
@@ -99,6 +106,10 @@ def blender(run, action, **params):
     with tempfile.TemporaryDirectory() as folder:
         job = Path(folder, "request.json")
         atomic(job, dict(action=action, params=params))
-        run("import sys; sys.path.insert(0,sys.argv[-2]); import blender_asset; "
-            "blender_asset.dispatch(sys.argv[-1])", Path(__file__).resolve().parent, job)
+        run(
+            "import sys; sys.path.insert(0,sys.argv[-2]); import blender_asset; "
+            "blender_asset.dispatch(sys.argv[-1])",
+            Path(__file__).resolve().parent,
+            job,
+        )
         return json.loads(job.with_name("response.json").read_text("utf-8"))

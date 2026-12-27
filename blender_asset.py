@@ -1,4 +1,5 @@
 """Runs only inside a clean background Blender process."""
+
 import json
 from pathlib import Path
 import bpy
@@ -20,7 +21,7 @@ def select(path, scene="", target="", asset="", revision=""):
         raise ValueError("Multiple scenes. Choose one: " + str(list(bpy.data.scenes.keys())))
     sc = bpy.context.scene
     bpy.context.view_layer.update()
-    objects = [o for o in sc.objects if o.type == 'MESH']
+    objects = [o for o in sc.objects if o.type == "MESH"]
     if target and target != "*":
         selected = [o for o in objects if target in (o.name, o.get("studio_id"), o.get("studio_revision"))]
         if len(selected) > 1 and any(o.get("studio_revision") != target for o in selected):
@@ -39,6 +40,7 @@ def checkpoint(path, scene, target, asset, revision, output, operation):
     details = {}
     if operation:
         from blender_edits import apply
+
         details = apply(sc, items, operation)
     groups = set()
     for i, o in enumerate(items):
@@ -58,8 +60,13 @@ def checkpoint(path, scene, target, asset, revision, output, operation):
     sc, items = select(output, scene_name, revision)
     if sorted(o.name for o in items) != names or not all(o.data.polygons for o in items):
         raise ValueError("Checkpoint verification failed")
-    return dict(objects=names, scene=scene_name, target=revision, details=details,
-                unpacked=[i.name for i in bpy.data.images if i.source == 'FILE' and not i.packed_file])
+    return dict(
+        objects=names,
+        scene=scene_name,
+        target=revision,
+        details=details,
+        unpacked=[i.name for i in bpy.data.images if i.source == "FILE" and not i.packed_file],
+    )
 
 
 def dispatch(filename):
@@ -67,6 +74,7 @@ def dispatch(filename):
     req = json.loads(path.read_text("utf-8"))
     from blender_inspect import inspect_asset
     from blender_views import views
+
     handlers = {"checkpoint": checkpoint, "inspect": inspect_asset, "views": views}
     result = handlers[req["action"]](**req["params"])
     core.atomic(path.with_name("response.json"), result)

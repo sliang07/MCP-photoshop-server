@@ -1,9 +1,10 @@
 import sys
 from pathlib import Path
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import studio as s
 import pixal3d_server as pix
-from asset_core import digest, blender
+from asset_core import digest
 
 
 def test(file, target):
@@ -14,11 +15,11 @@ def test(file, target):
     assert saved["objects"] == first["objects"]
     assert saved["parent"] == first["revision"]
     assert digest(saved["working_file"]) == saved["sha256"]
-    assert s.read(s.folder("assets",first["asset"])/"best.json")["revision"] == first["revision"]
+    assert s.read(s.folder("assets", first["asset"]) / "best.json")["revision"] == first["revision"]
     assert digest(file) == before
-    print("Verified",first["revision"],saved["revision"],saved["objects"], flush=True)
+    print("Verified", first["revision"], saved["revision"], saved["objects"], flush=True)
 
 
 if __name__ == "__main__":
-    test(sys.argv[1],"")
-    test(sys.argv[2],"Shieldmaiden_v2")
+    test(sys.argv[1], "")
+    test(sys.argv[2], "Shieldmaiden_v2")

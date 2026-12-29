@@ -1,6 +1,6 @@
 # Glimmer Studio
 
-See [H3 video in Claude Code](VIDEO.md) for local generation, GPU handoff, optional Gemma writing and review, storyboards and playback.
+For long jobs, see [Glimmer video handoff and monitoring](H3-OPERATIONS.md). See [H3 video in Claude Code](VIDEO.md) for local generation, GPU handoff, optional Gemma writing and review, storyboards and playback.
 
 Glimmer uses the existing Pixal3D, Photoshop, Blender and advisor MCPs. Start a fresh interactive `claude-local` session. The launcher’s one-shot prompt and check modes omit MCP. Personal data lives under `%USERPROFILE%\Documents\Glimmer Studio` by default. To separate a project, set `CREATIVE_ROOT` to the same absolute local folder in the shells that launch Claude Code and the optional dashboard. Keep this folder private.
 

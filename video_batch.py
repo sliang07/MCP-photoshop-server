@@ -52,7 +52,7 @@ def report(info):
 
 
 async def execute(engine, info, adapt=None, limit=0):
-    from video_h3 import spec
+    from video_h3 import spec, check_plan
 
     directory = s.folder("shot_lists", info["key"])
     from gpu_handoff import FileLock
@@ -70,6 +70,7 @@ async def execute(engine, info, adapt=None, limit=0):
                     raise RuntimeError(f"Check video_job {item['key']} first. No duplicate submission.")
                 item.update(status="complete", result=saved)
             elif item["status"] == "pending":
+                check_plan(item["plan"])
                 pending.append(idx)
             else:
                 raise RuntimeError("Uncertain job. Inspect saved outputs first.")

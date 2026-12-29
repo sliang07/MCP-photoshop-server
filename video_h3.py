@@ -23,6 +23,31 @@ MODELS = {
 }
 VIDEO = (".mp4", ".webm", ".mkv", ".mov")
 FPS = 24
+MAX_SECONDS = 15
+MAX_FRAMES = 362
+
+
+def frames_for(seconds):
+    if type(seconds) not in (float, int) or not 0.25 <= seconds <= MAX_SECONDS or not math.isfinite(seconds):
+        raise ValueError("Use 0.25–15 seconds per H3 shot. Longer projects need a storyboard.")
+    count = max(5, round(seconds * FPS))
+    return count + (5 - count % 17) % 17
+
+
+def check_plan(plan):
+    """Recheck persisted plans, including retries, before reserving the GPU."""
+    count = frames_for(plan.get("requested_seconds"))
+    if type(plan.get("frames")) is not int or plan["frames"] != count or count > MAX_FRAMES:
+        raise ValueError("Saved frame count differs from the H3 duration. Re-plan this shot.")
+    if plan.get("mode") not in ("image","text","reference") or plan.get("quality") not in ("draft","final"):
+        raise ValueError("Invalid saved video mode or quality")
+    reference = plan["mode"] == "reference"
+    steps = 20 if plan["quality"] == "final" else (12 if reference else 4)
+    if plan.get("steps") != steps or plan.get("model") != ("ref2va" if reference else "fl2va"):
+        raise ValueError("Saved model or steps differ from the selected quality. Re-plan this shot.")
+    w,h = plan.get("width"),plan.get("height")
+    if not all(type(v) is int and 128 <= v <= 1920 and v % 32 == 0 for v in (w,h)) or w*h > 1344*768:
+        raise ValueError("Saved dimensions outside H3 limits")
 
 
 def prepare(
@@ -41,8 +66,9 @@ def prepare(
 ):
     if mode not in ("text", "image", "reference") or quality not in ("draft", "final") or not prompt.strip():
         raise ValueError("Supply a scene description, text/image/reference mode and draft/final quality")
-    if len(prompt) > 12000 or not 0.25 <= seconds <= 15 or not math.isfinite(seconds):
-        raise ValueError("Use up to 12000 characters and 0.25–15 seconds per shot")
+    frames = frames_for(seconds)
+    if len(prompt) > 12000:
+        raise ValueError("Use up to 12000 characters per shot")
     if (
         not all(type(a) == int and 128 <= a <= 1920 and a % 32 == 0 for a in (width, height))
         or width * height > 1344 * 768
@@ -78,8 +104,6 @@ def prepare(
         if not 2 <= meta["seconds"] <= 15:
             raise ValueError("Reference video must be 2–15 seconds")
         paths["ref_videos.ref_video_0"] = str(movie)
-    count = max(5, round(seconds * FPS))
-    frames = count + (5 - count % 17) % 17
     isref = mode == "reference"
     return dict(
         prompt=prompt,
@@ -283,6 +307,7 @@ class Engine:
         )
 
     async def shot(self, plan, key=None):
+        check_plan(plan)
         key = key or s.uid()
         folder = spec(key)
         folder.mkdir(parents=True)
@@ -375,6 +400,7 @@ class Engine:
             raise
 
     async def generate(self, plan):
+        check_plan(plan)
         async with runtime.reservation(self) as stats:
             data = await self.shot(plan)
         return runtime.record_stats(data, stats)
@@ -399,7 +425,7 @@ def register(app, client, handoff, queue, output, input_dir):
         reference_video: str = "",
         audio: bool = False,
     ) -> dict:
-        """Generate local MiniMax H3 video, 24fps. Image mode fits first_frame and optional last_frame to size. Reference mode uses ordered pictures or silent 2–15s reference_video. Optional native sound for speech/effects. Check job before retrying."""
+        """Generate one local MiniMax H3 video, 24fps, at most 15 requested seconds (362 native frames). Use storyboard_video for longer projects. Image mode fits first_frame and optional last_frame to size. Reference mode uses ordered pictures or silent 2–15s reference_video. Optional native sound for speech/effects. Check job before retrying."""
         return await engine.generate(
             prepare(
                 prompt,
@@ -447,6 +473,10 @@ def register(app, client, handoff, queue, output, input_dir):
             handoff_enabled=handoff.enabled,
             fps=FPS,
             frames="5 + 17k",
+            max_seconds_per_shot=MAX_SECONDS,
+            max_native_frames=MAX_FRAMES,
+            managed_video_only=True,
+            monitoring_window_s=video_monitor.WINDOW,
             draft_steps={"text": 4, "image": 4, "reference": 12},
             final_steps=20,
         )

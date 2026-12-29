@@ -251,6 +251,7 @@ def register(app, engine):
             quality="draft",
             steps=12 if old["mode"] == "reference" else 4,
             frames=min(39, old["frames"]),
+            requested_seconds=min(1.5, old["requested_seconds"]),
             width=max(128, int(old["width"] * factor / 32) * 32),
             height=max(128, int(old["height"] * factor / 32) * 32),
             retry_of=key,

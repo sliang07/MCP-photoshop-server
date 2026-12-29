@@ -18,6 +18,7 @@ class VideoHandoff(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(g, "video_target", return_value=cid),
             patch.object(g, "free_gpu_mb", return_value=31000),
+            patch.object(g, "_docker_run", return_value=(0, "")),
             patch.object(g, "wait_until_idle", AsyncMock()),
             patch.object(g, "_pause_target", return_value=(0, "")) as pause,
             patch.object(g, "start_watchdog"),
@@ -48,6 +49,36 @@ class VideoHandoff(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(RuntimeError):
                     async with self.h.scope(29000, video=True):
                         pass
+
+    async def test_parallel_video_cannot_join_an_active_scope(self):
+        import contextvars
+
+        async def competing(video):
+            async with self.h.scope(2000, video=video):
+                await self.h.ensure()
+
+        with (
+            patch.object(g, "video_target", return_value=None),
+            patch.object(g, "free_gpu_mb", return_value=31000),
+        ):
+            async with self.h.scope(29000, video=True):
+                await self.h.ensure()
+                for flag in (True, False):
+                    task = contextvars.Context().run(asyncio.create_task, competing(flag))
+                    with self.assertRaisesRegex(RuntimeError, "overlap"):
+                        await task
+                self.assertTrue(self.h._exclusive_video)
+        self.assertFalse(self.h._exclusive_video)
+
+    async def test_new_worker_cancels_submit(self):
+        with (
+            patch.object(g, "video_target", side_effect=[None, "new-id"]),
+            patch.object(g, "free_gpu_mb", return_value=31000),
+        ):
+            async with self.h.scope(29000, video=True):
+                await self.h.ensure()
+                with self.assertRaisesRegex(RuntimeError, "changed"):
+                    await g.verify_video_scope()
 
     async def test_unknown_and_multiple(self):
         for rows in [

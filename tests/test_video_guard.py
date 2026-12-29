@@ -58,11 +58,11 @@ class Routing(unittest.TestCase):
         self.assertFalse(list(self.root.iterdir()))
 
     def test_timestamp_rounding(self):
-        for skew,accepted in [(0.03,True),(-120,False),(3600,False)]:
-            with gate.permit(self.payload,self.root):
-                stamp=time.time()+skew
-                os.utime(self.root/self.payload["studio_permit"],(stamp,stamp))
-                self.assertEqual(bool(gate.gate(deepcopy(self.payload),self.root)),accepted)
+        for skew, accepted in [(0.03, True), (-120, False), (3600, False)]:
+            with gate.permit(self.payload, self.root):
+                stamp = time.time() + skew
+                os.utime(self.root / self.payload["studio_permit"], (stamp, stamp))
+                self.assertEqual(bool(gate.gate(deepcopy(self.payload), self.root)), accepted)
 
     def test_stills_and_aborts(self):
         image = deepcopy(self.payload)

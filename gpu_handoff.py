@@ -156,6 +156,9 @@ async def verify_video_scope():
     scope = _scope.get()
     if scope is None or not scope.video or not scope.active:
         raise RuntimeError("Managed video handoff required before submission.")
+    worker = await asyncio.to_thread(video_target)
+    if worker != (scope.target if scope.target and _private(scope.target) else None):
+        raise RuntimeError("A local model appeared or changed during video handoff. Nothing submitted.")
     if scope.target and not await asyncio.to_thread(confirmed_paused, scope.target):
         raise RuntimeError("Local model pause is unconfirmed. Nothing submitted.")
     return "private" if scope.target and _private(scope.target) else "shared" if scope.target else "no model"
@@ -217,7 +220,7 @@ def free_gpu_mb():
 def last_activity_line(container):
     """Latest log line stating how many requests are running, or None."""
     private=_private(container)
-    code, out = _docker_run("logs", "--tail", "60", private[1] if private else container)
+    code, out = _docker_run("logs", "--timestamps", "--tail", "60", private[1] if private else container)
     if code:
         return None
     return next((line for line in reversed(out.splitlines()) if _RUNNING.search(line)), None)
@@ -446,6 +449,7 @@ class GpuHandoff:
         self.state_file = StateFile(Path(directory) / "state.json")
         self._gate = asyncio.Lock()
         self._users = 0
+        self._exclusive_video = False
         self._state = None
         self._heartbeat = None
         self._stopping = None
@@ -505,6 +509,8 @@ class GpuHandoff:
         if scope is None or scope.active:
             return
         async with self._gate:
+            if self._exclusive_video or (scope.video and self._users):
+                raise RuntimeError("GPU in use. An exclusive video cannot overlap another inference call.")
             try:
                 if self._users == 0:
                     await self._take_lock()
@@ -516,6 +522,7 @@ class GpuHandoff:
                 if self._users == 0:
                     self._start_finishing(abandoned=False)
                 raise
+            self._exclusive_video = scope.video
             if scope.video and self._state:
                 scope.target = self._state["container"]
             self._users += 1
@@ -550,6 +557,12 @@ class GpuHandoff:
             return
         if not scope.video and free is not None and free >= scope.need_mb:
             return
+        if scope.video:
+            private = _private(container)
+            code,_ = await asyncio.to_thread(_docker_run, "logs", "--tail", "1",
+                                              private[1] if private else container, timeout=6)
+            if code:
+                raise RuntimeError("Cannot check if the local model is answering. Video deferred.")
         await wait_until_idle(container, BACKGROUND_QUIET if scope.background else FOREGROUND_QUIET,
                               BACKGROUND_BUSY_WAIT if scope.background else LLM_HANDOFF_BUSY_WAIT)
         state = {"token": uuid.uuid4().hex, "container": container, "stopped_at": time.time()}
@@ -608,6 +621,7 @@ class GpuHandoff:
                         note = "The local LLM was paused for this job and has not restarted yet. Check its container."
                         logger.error(note)
             finally:
+                self._exclusive_video = False
                 self._state = self._stopping = None
                 if self._heartbeat is not None:
                     self._heartbeat.cancel()

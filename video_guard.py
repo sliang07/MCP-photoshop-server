@@ -35,7 +35,28 @@ def direct(text):
     )
 
 
+def gpu_reserved(path):
+    import msvcrt
+
+    try:
+        with path.open("r+b") as handle:
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return False
+
+
 def check(event):
+    if event.get("hook_event_name") == "UserPromptSubmit":
+        if gpu_reserved(Path(__file__).resolve().parent / ".handoff" / "handoff.lock"):
+            return {
+                "decision": "block",
+                "reason": "Studio is using the GPU. Wait for the local model to return before sending another prompt.",
+            }
+        return {}
     if event.get("hook_event_name") != "PreToolUse":
         return {}
     inp = event.get("tool_input", {})
@@ -84,6 +105,10 @@ def settings(config):
         "matcher": "^(Bash|PowerShell|Powershell|mcp__blender__execute_blender_code)$",
         "hooks": [{"type": "command", "command": command, "timeout": 6}],
     }
+    prompts = out["hooks"].setdefault("UserPromptSubmit", [])
+    prompt_check = {"hooks": entry["hooks"]}
+    if prompt_check not in prompts:
+        prompts.append(prompt_check)
     if entry not in handlers:
         handlers.append(entry)
     return out

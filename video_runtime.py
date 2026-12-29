@@ -99,10 +99,11 @@ async def reservation(engine):
             if owned and (stats["free_before_mib"] or 0) < MIN_FREE:
                 await c.free_memory()
                 await asyncio.sleep(1.5)
-        if not engine.handoff.enabled and (stats["free_before_mib"] or 0) < MIN_FREE:
-            raise RuntimeError("Not enough free VRAM and LLM handoff is disabled. No request submitted.")
-        async with engine.handoff.scope(MIN_FREE) as lease:
+        if not engine.handoff.enabled:
+            raise RuntimeError("Video requires managed VRAM handoff. Enable LLM_HANDOFF before submitting.")
+        async with engine.handoff.scope(MIN_FREE, video=True) as lease:
             await engine.handoff.ensure()
+            stats["verified_target"] = await gpu.verify_video_scope()
             stats["pause_s"] = getattr(lease, "pause_s", 0)
             stats["free_after_pause_mib"] = await asyncio.to_thread(gpu.free_gpu_mb)
             if (stats["free_after_pause_mib"] or 0) < MIN_FREE:

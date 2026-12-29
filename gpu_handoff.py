@@ -116,6 +116,51 @@ def _private(container):
     return re.fullmatch(r"private:([a-f0-9]{64}):(\d+)",container)
 
 
+def video_target():
+    """Only pause a known local NInfer server. Unknown or ambiguous workers must not be stopped."""
+    code, rows = _docker_run("ps", "--no-trunc", "--format", "{{.ID}} {{.Names}} {{.Ports}}", timeout=8)
+    if code:
+        # On a host without a running Docker engine no container needs pausing.
+        if not _docker() or re.search(r"cannot find the file specified|no such file or directory|is not running", rows, re.I):
+            return None
+        raise RuntimeError("Cannot confirm Docker GPU status. Video deferred.")
+    candidates = []
+    for row in rows.splitlines():
+        fields = row.split(maxsplit=2)
+        if len(fields)<2:
+            continue
+        cid, name = fields[:2]
+        if name in ("claude-local-ninfer", "glimmer15", "gemma4-ninfer") or f":{LLM_HANDOFF_PORT}->" in row:
+            candidates.append((cid,name))
+    if not candidates:
+        return None
+    if len(candidates)!=1 or candidates[0][1] not in ("claude-local-ninfer", "glimmer15", "gemma4-ninfer"):
+        raise RuntimeError("Multiple or unknown local model servers. Video deferred without pausing anything.")
+    container = find_llm_container()
+    private = _private(container or "")
+    if not container or (private[1] if private else container) != candidates[0][0]:
+        raise RuntimeError("Unsupported or changing model server. Reopen claude-local before generating video.")
+    return container
+
+
+def confirmed_paused(container):
+    if private := _private(container):
+        code,_ = _docker_run("exec",private[1],"/bin/sh","-c",
+                             "test -e /dev/shm/studio.pause && test -e /dev/shm/studio.stopped", timeout=6)
+        return code == 0
+    code, status = _docker_run("inspect","--format","{{.State.Running}}",container,timeout=6)
+    return code==0 and status=="false"
+
+
+async def verify_video_scope():
+    scope = _scope.get()
+    if scope is None or not scope.video or not scope.active:
+        raise RuntimeError("Managed video handoff required before submission.")
+    if scope.target and not await asyncio.to_thread(confirmed_paused, scope.target):
+        raise RuntimeError("Local model pause is unconfirmed. Nothing submitted.")
+    return "private" if scope.target and _private(scope.target) else "shared" if scope.target else "no model"
+
+
 def _pause_target(container):
     private=_private(container)
     if private:
@@ -382,7 +427,8 @@ async def give_back(comfy, container, abandon=False):
 # ----------------------------------------------------------------------- #
 
 class _Scope:
-    def __init__(self, need_mb, background):
+    def __init__(self, need_mb, background, video=False):
+        self.video, self.target = video, None
         self.need_mb, self.background = need_mb, background
         self.active = False
         self.report = None
@@ -430,12 +476,14 @@ class GpuHandoff:
         return decorate
 
     @contextlib.asynccontextmanager
-    async def scope(self, need_mb, background=False):
+    async def scope(self, need_mb, background=False, *, video=False):
         """Everything inside shares one pause. Nested scopes reuse the outer one."""
+        if video and (not self.enabled or _scope.get() is not None):
+            raise RuntimeError("A dedicated video handoff is required.")
         if not self.enabled or _scope.get() is not None:
             yield None
             return
-        scope = _Scope(need_mb, background)
+        scope = _Scope(need_mb, background, video)
         token = _scope.set(scope)
         abandoned = False
         try:
@@ -446,6 +494,7 @@ class GpuHandoff:
         finally:
             _scope.reset(token)
             if scope.active:
+                scope.active = False
                 self._users -= 1
                 # A separate task: cancelling the tool must not cancel the LLM restart.
                 scope.report = await asyncio.shield(self._start_finishing(abandoned))
@@ -467,6 +516,8 @@ class GpuHandoff:
                 if self._users == 0:
                     self._start_finishing(abandoned=False)
                 raise
+            if scope.video and self._state:
+                scope.target = self._state["container"]
             self._users += 1
             scope.active = True
 
@@ -489,7 +540,7 @@ class GpuHandoff:
         await asyncio.to_thread(start_watchdog, self.state_file.path, state["token"])
 
     async def _pause_llm(self, scope):
-        container = await asyncio.to_thread(find_llm_container)
+        container = await asyncio.to_thread(video_target if scope.video else find_llm_container)
         free = await asyncio.to_thread(free_gpu_mb)
         if free is None and scope.need_mb:
             raise RuntimeError("Unknown VRAM availability. Deferred before GPU submission.")
@@ -497,7 +548,7 @@ class GpuHandoff:
             if free is not None and free < scope.need_mb:
                 raise RuntimeError(f"Only {free} MiB available. No shared model can be paused. Check Docker and private instances.")
             return
-        if free is not None and free >= scope.need_mb:
+        if not scope.video and free is not None and free >= scope.need_mb:
             return
         await wait_until_idle(container, BACKGROUND_QUIET if scope.background else FOREGROUND_QUIET,
                               BACKGROUND_BUSY_WAIT if scope.background else LLM_HANDOFF_BUSY_WAIT)
@@ -515,7 +566,8 @@ class GpuHandoff:
         for _ in range(RELEASE_ATTEMPTS):   # the driver returns memory shortly after the process exits
             free = await asyncio.to_thread(free_gpu_mb)
             if free is not None and free >= scope.need_mb:
-                return
+                if not scope.video or await asyncio.to_thread(confirmed_paused, container):
+                    return
             await asyncio.sleep(1)
         raise RuntimeError(f"Insufficient VRAM after pause ({free} MiB available). No job submitted.")
 

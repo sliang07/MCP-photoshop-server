@@ -520,6 +520,9 @@ class ComfyUIClient:
         if client_id is None:
             client_id = str(uuid.uuid4())
         payload = {"prompt": workflow, "client_id": client_id}
+        if studio_prompt_gate.video(workflow):
+            import gpu_handoff
+            await gpu_handoff.verify_video_scope()
         with studio_prompt_gate.permit(payload):
             response = await self.session.post(f"{self.base_url}/prompt", json=payload)
         if response.status_code == 400:

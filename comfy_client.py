@@ -20,6 +20,7 @@ from typing import Any, Optional
 from urllib.parse import urlsplit
 
 import httpx
+import studio_prompt_gate
 import websockets
 
 from config import (
@@ -222,6 +223,7 @@ class ComfyUIClient:
         env = os.environ.copy()
         env["PYTHONIOENCODING"] = "utf-8"
         env["PYTHONDONTWRITEBYTECODE"] = "1"
+        env["GLIMMER_VIDEO_PERMITS"] = str(studio_prompt_gate.DIRECTORY)
 
         # Prefer direct Python launch over .bat for reliability
         if os.path.exists(COMFYUI_PYTHON) and os.path.exists(COMFYUI_MAIN):
@@ -517,10 +519,9 @@ class ComfyUIClient:
         """
         if client_id is None:
             client_id = str(uuid.uuid4())
-        response = await self.session.post(
-            f"{self.base_url}/prompt",
-            json={"prompt": workflow, "client_id": client_id},
-        )
+        payload = {"prompt": workflow, "client_id": client_id}
+        with studio_prompt_gate.permit(payload):
+            response = await self.session.post(f"{self.base_url}/prompt", json=payload)
         if response.status_code == 400:
             err = response.json()
             raise RuntimeError(f"ComfyUI rejected workflow (400): {err}")

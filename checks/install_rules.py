@@ -5,7 +5,7 @@ from pathlib import Path
 
 base = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(base))
-import advisor_guard
+import advisor_guard, video_guard
 
 
 def install(profiles):
@@ -15,7 +15,7 @@ def install(profiles):
         config = profile / "settings.json"
         target = profile / "rules" / "glimmer-studio.md"
         prev = json.loads(config.read_text("utf-8-sig")) if config.exists() else {}
-        settings = advisor_guard.settings(prev)
+        settings = video_guard.settings(advisor_guard.settings(prev))
         stamp = str(time.time_ns())
         for p in [config, target]:
             if p.exists():

@@ -579,7 +579,11 @@ class ComfyUIClient:
                 prompt_id = await self.submit_workflow(workflow, client_id=client_id)
                 if journal:
                     journal.write(prompt_id=prompt_id,status="running")
-                if ws is None:
+                if studio_prompt_gate.video(workflow):
+                    import video_monitor
+                    result = await video_monitor.wait(self, ws, prompt_id, progress_callback,
+                                                      timeout=timeout or video_monitor.WINDOW)
+                elif ws is None:
                     result = await self._wait_via_polling(prompt_id, progress_callback, timeout=timeout)
                 else:
                     try:

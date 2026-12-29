@@ -182,6 +182,10 @@ async def recover(engine, key):
         return summary(data)
     log = video_log(key)
     reply = summary(data)
+    pulse = folder / "monitor.json"
+    if pulse.is_file():
+        with contextlib.suppress(OSError,ValueError):
+            reply["monitor"] = s.read(pulse)
     if log:
         reply.update(job_id=log["id"], prompt_id=log.get("prompt_id"), progress=log.get("progress"))
     if data["status"] == "oom":

@@ -11,6 +11,7 @@ import video_runtime as runtime
 import video_batch
 import video_review
 import video_preflight
+import video_monitor
 
 MODELS = {
     "fl2va": "minimax_h3_fl2va_pruned_int8_convrot.safetensors",
@@ -311,7 +312,10 @@ class Engine:
             update(preflight=video_preflight.validate(flow, plan, info, key))
             core.atomic(folder / "graph.json", flow)
             update(status="submitting", graph_hash=core.digest(folder / "graph.json"))
-            history = await self.client.run_workflow_and_wait(flow, timeout=5400)
+            async with video_monitor.Watch(self, folder) as progress:
+                history = await self.client.run_workflow_and_wait(
+                    flow, progress_callback=progress, timeout=video_monitor.WINDOW
+                )
             if not history:
                 raise RuntimeError("Check ComfyUI history for " + key)
             update(
@@ -378,6 +382,7 @@ class Engine:
 
 def register(app, client, handoff, queue, output, input_dir):
     engine = Engine(client, handoff, queue, output, input_dir)
+    engine.progress_context = app.get_context
 
     @app.tool()
     async def generate_video(

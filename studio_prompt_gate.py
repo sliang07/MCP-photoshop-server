@@ -52,7 +52,7 @@ def gate(payload, directory):
         path = directory / token
         try:
             if (
-                0 <= time.time() - path.stat().st_mtime < 90
+                -2 <= time.time() - path.stat().st_mtime < 90
                 and not path.is_symlink()
                 and path.read_text("ascii") == fingerprint(payload)
             ):

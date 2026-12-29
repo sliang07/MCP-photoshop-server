@@ -48,7 +48,7 @@ class VideoResource(unittest.IsolatedAsyncioTestCase):
         graph = h.graph(plan, {}, s.uid())
         self.c.get_object_info.return_value = {n["class_type"]: {} for n in graph.values()}
         self.c.run_workflow_and_wait.side_effect = RuntimeError("CUDA out of memory")
-        with patch.object(vr, "sample", return_value=None):
+        with patch.object(vr, "sample", return_value=None), patch.object(h.video_preflight, "validate", return_value={"valid":True}):
             with self.assertRaisesRegex(RuntimeError, "out of memory"):
                 await self.e.shot(plan)
         file = next((s.ROOT / "videos").glob("*/job.json"))

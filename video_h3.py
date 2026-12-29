@@ -10,6 +10,7 @@ import config
 import video_runtime as runtime
 import video_batch
 import video_review
+import video_preflight
 
 MODELS = {
     "fl2va": "minimax_h3_fl2va_pruned_int8_convrot.safetensors",
@@ -307,6 +308,7 @@ class Engine:
             missing = {n["class_type"] for n in flow.values()} - info.keys()
             if missing:
                 raise RuntimeError("Missing ComfyUI nodes " + str(sorted(missing)))
+            update(preflight=video_preflight.validate(flow, plan, info, key))
             core.atomic(folder / "graph.json", flow)
             update(status="submitting", graph_hash=core.digest(folder / "graph.json"))
             history = await self.client.run_workflow_and_wait(flow, timeout=5400)

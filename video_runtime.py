@@ -5,6 +5,7 @@ from urllib.parse import urlsplit
 from typing import Literal
 import gpu_handoff as gpu
 import studio as s
+import video_lora
 import asset_core as core
 
 MIN_FREE = 29000
@@ -156,7 +157,7 @@ def summary(state):
         "failure",
         "advice",
     )
-    return {k: state[k] for k in public if k in state}
+    return {k: state[k] for k in public if k in state} | video_lora.summary(state.get("plan", {}))
 
 
 def video_log(key):

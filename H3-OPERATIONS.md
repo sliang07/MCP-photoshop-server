@@ -4,6 +4,16 @@ Start a fresh interactive `claude-local` session to pick up the new MCP code and
 
 > Local-only. Use the managed Pixal3D video tools. Make one 15-second H3 final from my reference at 768 by 1344, 24 fps. Keep the sound setting I specify. Verify the saved movie and report the video key. Do not run a separate submission script.
 
+## Using a LoRA
+
+> Use my attached image as a reference. Make one silent 576 by 320 H3 draft, 1.5 seconds, with the AfterMidnight LoRA at strength 0.75. The bird turns toward the window. Tell me which LoRA and strength you used.
+
+`video_status.loras` lists local model-only adapters with matching H3 weight shapes and their modes. Use one exact relative filename from the list in `lora`, with `lora_strength` defaulting to 1.0. Zero bypasses the selected adapter. Omit both fields for normal generation. The automatic four-step Turbo loader stays in text and image drafts. Selecting Turbo explicitly adjusts that loader once. Reference shots require at least one reference picture or a short video. Supplying only a first frame selects a different model.
+
+New files go in ComfyUI’s `models/loras` directory or a subfolder. Use standard linear LoRA weights in local `.safetensors` format. The check uses model dimensions and REF2VA or FL2VA labels to filter choices. It cannot predict how a given strength affects the scene. Refresh `video_status` after installing a file. If the fields are missing, start a fresh `claude-local` session.
+
+Use the same fields per shot in `video_batch`, per scene in `storyboard_video`, or with `blender_to_video` when `render_only=false`. For a REF2VA storyboard scene use a cut with its own references. Continued shots use the previous frame and FL2VA. The job record retains the chosen name and strength.
+
 ## How generation works
 
 1. Glimmer uses `generate_video`, `video_batch`, `storyboard_video` or `blender_to_video`. If a requested workflow option is unavailable, Glimmer should stop and explain. The Claude Code hook checks direct posting commands and referenced helper scripts. Standalone ComfyUI that you start yourself stays independent.

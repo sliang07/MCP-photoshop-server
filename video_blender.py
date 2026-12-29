@@ -132,11 +132,16 @@ def register(app, engine, run):
         seed: int | None = None,
         samples: int = 12,
         audio: bool = False,
+        lora: str = "",
+        lora_strength: float = 1.0,
     ) -> dict:
-        """Render a trusted .blend camera or a selected library revision on the CPU. Defaults to render_only for inspection. Set false with a prompt to run H3 from the render. Never saves over a scene."""
-        from video_h3 import prepare
+        """Render a trusted .blend camera or a selected library revision on the CPU. Defaults to render_only for inspection. Set false with a prompt to run H3, optionally with lora and lora_strength from generate_video. Never saves over a scene."""
+        from video_h3 import prepare, resolve_lora
 
+        if render_only and (lora or lora_strength != 1.0):
+            raise ValueError("LoRA requires render_only=false to run H3")
         if not render_only:
+            resolve_lora(mode, quality, lora, lora_strength)
             prepare(prompt, width=width, height=height, seconds=seconds, quality=quality, seed=seed)
         data = await asyncio.to_thread(
             render, run, scene_path, revision, view, scene, camera, frame, width, height, samples
@@ -144,6 +149,9 @@ def register(app, engine, run):
         if render_only:
             return data
         controls = {"first_frame": data["render"]} if mode == "image" else {"references": [data["render"]]}
-        plan = prepare(prompt, mode, quality, width, height, seconds, seed, audio=audio, **controls)
+        plan = prepare(
+            prompt, mode, quality, width, height, seconds, seed, audio=audio,
+            lora=lora, lora_strength=lora_strength, **controls,
+        )
         plan["blender"] = data
         return dict(await engine.generate(plan), blender=data)

@@ -5,6 +5,7 @@ from typing import Literal
 import asset_core as core
 import studio as s
 import video_runtime as rt
+import video_lora
 
 
 def create(shots, kind="batch", **extra):
@@ -40,6 +41,7 @@ def report(info):
             seed=e["plan"]["seed"],
             frames=e["plan"]["frames"],
             steps=e["plan"]["steps"],
+            **video_lora.summary(e["plan"]),
             **{
                 k: v
                 for k, v in e.get("result", {}).items()

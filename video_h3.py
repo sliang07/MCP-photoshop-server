@@ -12,6 +12,7 @@ import video_batch
 import video_review
 import video_preflight
 import video_monitor
+import video_lora
 
 MODELS = {
     "fl2va": "minimax_h3_fl2va_pruned_int8_convrot.safetensors",
@@ -34,6 +35,11 @@ def frames_for(seconds):
     return count + (5 - count % 17) % 17
 
 
+def resolve_lora(mode, quality, lora, lora_strength):
+    root = Path(config.COMFYUI_MAIN).parent / "models"
+    return video_lora.select(root, MODELS, mode, quality, lora, lora_strength)
+
+
 def check_plan(plan):
     """Recheck persisted plans, including retries, before reserving the GPU."""
     count = frames_for(plan.get("requested_seconds"))
@@ -48,6 +54,9 @@ def check_plan(plan):
     w,h = plan.get("width"),plan.get("height")
     if not all(type(v) is int and 128 <= v <= 1920 and v % 32 == 0 for v in (w,h)) or w*h > 1344*768:
         raise ValueError("Saved dimensions outside H3 limits")
+    selection = resolve_lora(plan["mode"], plan["quality"], plan.get("lora", ""), plan.get("lora_strength", 1.0))
+    if selection != {k: plan[k] for k in ("lora", "lora_strength", "lora_stamp") if k in plan}:
+        raise ValueError("Saved LoRA changed. Re-plan this shot.")
 
 
 def prepare(
@@ -63,6 +72,8 @@ def prepare(
     references=None,
     reference_video="",
     audio=False,
+    lora="",
+    lora_strength=1.0,
 ):
     if mode not in ("text", "image", "reference") or quality not in ("draft", "final") or not prompt.strip():
         raise ValueError("Supply a scene description, text/image/reference mode and draft/final quality")
@@ -119,6 +130,7 @@ def prepare(
         audio=audio,
         steps=20 if quality == "final" else (12 if isref else 4),
         model="ref2va" if isref else "fl2va",
+        **resolve_lora(mode, quality, lora, lora_strength),
     )
 
 
@@ -134,8 +146,13 @@ def graph(plan, names, key, sage=True):
     vae = node("3", "VAELoader", vae_name=MODELS["video"])
     if sage:
         model = node("20", "PathchSageAttentionKJ", model=model, sage_attention="auto", allow_compile=False)
-    if plan["steps"] == 4:
+    if plan["steps"] == 4 and plan.get("lora") != MODELS["turbo"]:
         model = node("21", "LoraLoaderModelOnly", model=model, lora_name=MODELS["turbo"], strength_model=1.0)
+    if plan.get("lora"):
+        model = node(
+            "23", "LoraLoaderModelOnly", model=model,
+            lora_name=plan["lora"], strength_model=plan["lora_strength"],
+        )
     model = node("22", "MiniMaxH3SigmaShift", model=model, shift_video=12.0, shift_audio=3.0)
     args = dict(
         clip=clip,
@@ -375,6 +392,7 @@ class Engine:
                 "steps": plan["steps"],
                 "seed": plan["seed"],
                 "mode": plan["mode"],
+                **video_lora.summary(plan),
             }
         except BaseException as exc:
             stop.set()
@@ -424,8 +442,10 @@ def register(app, client, handoff, queue, output, input_dir):
         references: list[str] | None = None,
         reference_video: str = "",
         audio: bool = False,
+        lora: str = "",
+        lora_strength: float = 1.0,
     ) -> dict:
-        """Generate one local MiniMax H3 video, 24fps, at most 15 requested seconds (362 native frames). Use storyboard_video for longer projects. Image mode fits first_frame and optional last_frame to size. Reference mode uses ordered pictures or silent 2–15s reference_video. Optional native sound for speech/effects. Check job before retrying."""
+        """Generate one local MiniMax H3 video, 24fps, at most 15 requested seconds (362 native frames). Use storyboard_video for longer projects. Image mode fits first_frame and optional last_frame to size. Reference mode uses ordered pictures or silent 2–15s reference_video. Optional native sound for speech/effects. For a requested LoRA use lora with the exact filename from video_status.loras and lora_strength (default 1.0, zero bypasses). Match its modes. Check job before retrying."""
         return await engine.generate(
             prepare(
                 prompt,
@@ -440,12 +460,14 @@ def register(app, client, handoff, queue, output, input_dir):
                 references,
                 reference_video,
                 audio,
+                lora=lora,
+                lora_strength=lora_strength,
             )
         )
 
     @app.tool()
     async def video_status(include_prompt_guide: bool = False) -> dict:
-        """Check local H3 models, video prompt guide, GPU handoff and ffmpeg without starting a model. Use include_prompt_guide for the full video guide."""
+        """List compatible H3 LoRA filenames and modes in loras. Check local H3 models, video prompt guide, GPU handoff and ffmpeg without starting a model. Use include_prompt_guide for the full video guide."""
         import gpu_handoff
 
         guide = prompt_guide()
@@ -467,6 +489,7 @@ def register(app, client, handoff, queue, output, input_dir):
         weights = {key: (root / folders[key] / name).is_file() for key, name in MODELS.items()}
         return dict(
             models=weights,
+            loras=await asyncio.to_thread(video_lora.catalog, root, MODELS),
             video_guide=guide,
             ffmpeg=bool(shutil.which("ffmpeg") and shutil.which("ffprobe")),
             gpu=await asyncio.to_thread(gpu_handoff.gpu_status),

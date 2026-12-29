@@ -102,4 +102,19 @@ def validate(flow, plan, info, key):
             raise ValueError("Video plan mismatch at " + kind)
         if kind == "CreateVideo" and ("audio" in nodes[0]) != plan["audio"]:
             raise ValueError("Audio does not match plan")
+    if plan.get("lora"):
+        for kind in ("BasicGuider", "BasicScheduler"):
+            consumers = [v["inputs"] for v in flow.values() if v["class_type"] == kind]
+            if len(consumers) != 1:
+                raise ValueError("Expected a single " + kind)
+            shift = flow[consumers[0]["model"][0]]
+            if shift["class_type"] != "MiniMaxH3SigmaShift":
+                raise ValueError("Missing H3 sigma shift after LoRA")
+            loader = flow[shift["inputs"]["model"][0]]
+            if (
+                loader["class_type"] != "LoraLoaderModelOnly"
+                or loader["inputs"]["lora_name"] != plan["lora"]
+                or loader["inputs"]["strength_model"] != plan["lora_strength"]
+            ):
+                raise ValueError("LoRA or strength differs from the video plan")
     return dict(nodes=len(flow), valid=True, format=save["format"], codec=save["codec"])

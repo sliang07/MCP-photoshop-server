@@ -52,6 +52,8 @@ Supply one trusted absolute `scene_path` or a saved asset `revision`. Camera ren
 
 ## Watch progress
 
+To browse finished H3 clips by month, set `GLIMMER_VIDEO_DIR` to a folder on the same NTFS volume as ComfyUI output. The library uses hard links to ComfyUI's MP4s. Deleting a library entry leaves the original in place. Editing one in place changes the original, so save edits under a new name. The verified project copy stays separate.
+
 Open `Glimmer-Studio.cmd` in the output folder, in the server repository or under `%USERPROFILE%\.local\bin`. Use the same `CREATIVE_ROOT` as the MCP. It defaults to `Documents\Glimmer Studio`. The dashboard shows the local model, GPU, recent jobs and H3 clips. Choose a clip or a completed sequence to play or seek. The dashboard polls for progress. The first load and decode stages may have no step counter. Remaining time uses the median of completed shots with the same mode, size, frame count and step count. Startup, model reloads and other GPU users can change the total. Press **Stop dashboard** to close the local listener.
 
 The player verifies each source hash before creating a local playback copy with container metadata stripped. Originals may contain private prompts or paths. Check files before sharing. Keep the project, model files and ComfyUI directories local. Do not expose the dashboard or ComfyUI ports to the network.

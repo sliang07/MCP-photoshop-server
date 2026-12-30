@@ -1,6 +1,7 @@
 """Local H3 graphs derived from the four installed workflows. Never submit arbitrary graphs."""
 
-import asyncio, json, math, secrets, shutil, subprocess, time
+import asyncio, json, logging, math, os, secrets, shutil, subprocess, time
+from datetime import datetime
 from pathlib import Path
 from typing import Literal
 from PIL import Image, ImageOps
@@ -283,6 +284,27 @@ def inputs(plan, folder):
     return result
 
 
+def publish_clip(source, info):
+    """Index ComfyUI's original without linking the verified project copy."""
+    library = os.environ.get("GLIMMER_VIDEO_DIR")
+    if not library:
+        return
+    try:
+        when = datetime.fromtimestamp(source.stat().st_mtime)
+        month = Path(library) / when.strftime("%Y-%m")
+        month.mkdir(parents=True, exist_ok=True)
+        name = (
+            f"{when:%Y-%m-%d %H.%M.%S} - {info['width']}x{info['height']} - "
+            f"{info['seconds']:.2f}s - {source.stem[:12]}.mp4"
+        )
+        entry = month / name
+        if not entry.exists() or not entry.samefile(source):
+            entry.hardlink_to(source)
+        return str(entry)
+    except OSError as error:
+        logging.warning("Could not link the finished video in the library: %s", error)
+
+
 def save_result(folder, output, plan):
     paths = list((output / "video" / "Studio").glob(folder.name + "_*.mp4"))
     if len(paths) != 1:
@@ -301,6 +323,9 @@ def save_result(folder, output, plan):
         shutil.copyfile(source, dest)
     if core.digest(source) != core.digest(dest):
         raise ValueError("Clip copy changed")
+    published = publish_clip(source, actual)
+    if published:
+        actual["library_file"] = published
     return dict(file=str(dest), source=str(source), sha256=core.digest(dest), **actual)
 
 

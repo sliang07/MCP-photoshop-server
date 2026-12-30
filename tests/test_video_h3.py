@@ -1,10 +1,33 @@
-import tempfile, unittest
+import os, tempfile, unittest
 from pathlib import Path
+from unittest.mock import patch
 from PIL import Image
 import video_h3 as h
 
 
 class H3Graph(unittest.TestCase):
+    def test_video_library(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            source = base / "0123456789abcdef_00001_.mp4"
+            source.write_bytes(b"original")
+            info = dict(width=768, height=1344, seconds=8)
+            with patch.dict(os.environ, GLIMMER_VIDEO_DIR=""):
+                self.assertIsNone(h.publish_clip(source, info))
+            with patch.dict(os.environ, GLIMMER_VIDEO_DIR=str(base / "Videos")):
+                entry = Path(h.publish_clip(source, info))
+                self.assertTrue(entry.samefile(source))
+                self.assertEqual(entry.parent.parent, base / "Videos")
+                self.assertRegex(entry.parent.name, r"^\d{4}-\d{2}$")
+                self.assertIn("768x1344 - 8.00s - 0123456789ab", entry.name)
+                self.assertEqual(h.publish_clip(source, info), str(entry))
+                entry.unlink()
+                entry.write_bytes(b"other")
+                with self.assertLogs(level="WARNING"):
+                    self.assertIsNone(h.publish_clip(source, info))
+                self.assertEqual(entry.read_bytes(), b"other")
+                self.assertEqual(source.read_bytes(), b"original")
+
     def test_configs_and_grid(self):
         for secs, n in ((0.9, 22), (1.5, 39), (3, 73), (5, 124)):
             data = h.prepare("test", seconds=secs, seed=42)

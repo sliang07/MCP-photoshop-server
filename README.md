@@ -9,7 +9,7 @@ This repository ships **two MCP servers** that share one ComfyUI install, one GP
 | Entry point | Server name | What it does |
 |---|---|---|
 | `server.py` | `photoshop` | Canvas/layer editor, AI generation and instruction editing (Krea 2, Qwen Image 2.1, Anima, MiniMax H3 stills). 50 tools. |
-| `pixal3d_server.py` | `pixal3d` | Pixal3D image-to-3D, verified asset revisions/reviews, Glimmer Studio, and local MiniMax H3 **video** (`generate_video`, batches, storyboards, Blender camera shots). |
+| `pixal3d_server.py` | `pixal3d` | Pixal3D image-to-3D, verified asset revisions/reviews, Glimmer Studio, and local MiniMax H3 **video** (`generate_video`, batches, storyboards, Blender camera shots). 26 tools. |
 
 Register both in your MCP client (see [Configure MCP Client](#configure-mcp-client)). The `pixal3d` server reuses the `photoshop` server's ComfyUI and GPU code — it does not need a separate ComfyUI. Export a Photoshop canvas with `export` first, then pass the PNG to `image_to_3d`.
 
@@ -26,11 +26,11 @@ The legacy Flux.1-era tools (`img2img`, `character_transform`, `inpaint`, `contr
 
 Reconnect the MCP server after saving any in-memory work to load the new tools.
 
-Idle shutdown starts after a backend availability check or the end of a workflow or upload. The configured servers stop only a backend they started. A busy or unknown queue defers idle shutdown.
+With `COMFYUI_AUTO_KILL=1`, idle shutdown starts after a backend availability check or the end of a workflow or upload. The configured servers stop only a backend they started (or a verified adopted process). A busy or unknown queue defers idle shutdown and re-checks after another `COMFYUI_IDLE_TIMEOUT` interval.
 
 The timer lives in the MCP process: keep that process running through the idle interval. The configured Photoshop and Pixal3D servers leave externally started sessions running. To check whether ComfyUI stayed off, use `get_comfyui_status(start_if_needed=False)`; the default status check starts it again.
 
-ComfyUI does not need to be running beforehand. Call the requested generation/editing tool directly; it starts ComfyUI and waits for readiness. `get_comfyui_status` and `get_editing_capabilities` also start it by default. Pass `start_if_needed=False` only for a passive check. A stopped backend is normal with the five-second idle shutdown; it does not mean the tools are unavailable. Startup messages stay out of the MCP protocol stream.
+ComfyUI does not need to be running beforehand. Call the requested generation/editing tool directly; it starts ComfyUI and waits for readiness. `get_comfyui_status` and `get_editing_capabilities` also start it by default. Pass `start_if_needed=False` only for a passive check. A stopped backend is normal with `COMFYUI_AUTO_KILL=1` (default idle timeout 60s, 120s recommended — a five-second idle timeout was only a live-test setting); it does not mean the tools are unavailable. Startup messages stay out of the MCP protocol stream.
 
 ## Features
 
@@ -62,7 +62,7 @@ For H3 edits, `h3_reference_detail="max"` retains original reference detail up t
 
 MCP working dimensions use `max_side` and nearest-32 rounding; standalone ComfyUI reference presets use `ImageScaleToTotalPixels` at 0.75MP and save the generated size without resizing back. The native 768-short-edge `adapt_canvas` rule handles reference-video frames only. Assess masked edits for both seamless integration and the requested content change; source preservation alone is insufficient.
 
-[Eight ready-to-open workflows](workflows/README.md) include H3 text-to-image, one-reference edits, two-reference composition, Krea 2 and Qwen generation, Qwen instruction editing, Anima generation, and general 4x upscaling. Each has UI and API JSON versions. UI copies are installed under ComfyUI's **MCP Image Presets** folder. Save in-memory MCP work and reconnect the server to load the new H3 tool options.
+[Eight ready-to-open image workflows](workflows/README.md) include H3 text-to-image, one-reference edits, two-reference composition, Krea 2 and Qwen generation, Qwen instruction editing, Anima generation, and general 4x upscaling. Each has a UI and an API JSON version. UI copies are installed under ComfyUI's **MCP Image Presets** folder. Two further API-only graphs in `workflows/api/` — `pixal3d_image_to_model.json` and `pixal3d_multiview.json` — are used by the `pixal3d` server and have no UI copies in the repo. Save in-memory MCP work and reconnect the server to load new tool options.
 
 These are the active MCP presets for the installed models. Qwen generation uses **40 steps / CFG 1**; editing and outpainting use **30 steps / CFG 3**. Both come from blind side-by-side tests on this machine (December 2026, ten image pairs each): CFG 1 won most text, graphics and illustration prompts, while CFG 3 won five edits (four ties, one loss) and both street photos with people. Pass `steps=30, cfg=3` to generate with the old preset, which is also needed for `negative_prompt`: at CFG 1 Qwen ignores it, so the MCP drops it and reports that. ComfyUI's current 2.1 templates use **25 steps / CFG 1 / Euler / Simple**. Older Qwen base and Lightning/Flash recipes do not define the 2.1 defaults; no Lightning LoRA or AuraFlow shift is applied.
 
@@ -80,9 +80,7 @@ Qwen outpaint uses an opaque white margin and the guide's approximately 1-megapi
 
 References: [Krea 2 (krea.ai)](https://krea.ai), [Qwen 2.1 guide](https://docs.comfy.org/tutorials/image/qwen/qwen-image-2-1), [Anima model settings](https://huggingface.co/circlestone-labs/Anima#generation-settings).
 
-Three saved krea2 character-sheet ComfyUI workflows replace the former FLUX.2 Dev sheets (see the local `krea2-setup` folder for the API graphs and builder). All use the Krea 2 Turbo model/encoder/VAE with 8-step `er_sde`/simple sampling (CFG 1.0) and shared width/height controls. Krea 2 is generation-only, so view consistency is carried by the repeated character description in each prompt rather than a reference latent. The text-to-image sheet renders one 1536x1024 three-view sheet; the multiview workflow generates three 960x1440 views (front/side/back) and stitches them into a 2880x1440 combined sheet; the i2i-style workflow generates three 1024x1024 views into a 3072x1024 combined sheet, with its `LoadImage` kept for reference display only — for true i2i identity locking use `edit_image` (Qwen 2.1). Select your own source in the i2i workflow's LoadImage node.
-
-Live verification covered the default Krea 2 MCP generation at 1024x1024, all three character-sheet workflows at full dimensions, and an eight-prompt diverse style test — all completed end to end through the MCP server. These are functional and visual smoke checks; character/accessory fidelity remains model-dependent. Save canvases and reconnect persistent MCP processes to load the changes, and reopen the saved workflows in ComfyUI.
+Three saved Krea 2 character-sheet ComfyUI workflows replace the former FLUX.2 Dev sheets. They live only in the local `krea2-setup` folder on the author's machine — they are **not shipped in this repo**. All use the Krea 2 Turbo model/encoder/VAE with 8-step `er_sde`/simple sampling (CFG 1.0) and shared width/height controls. Krea 2 is generation-only, so view consistency is carried by the repeated character description in each prompt rather than a reference latent. The text-to-image sheet renders one 1536x1024 three-view sheet; the multiview workflow generates three 960x1440 views (front/side/back) and stitches them into a 2880x1440 combined sheet; the i2i-style workflow generates three 1024x1024 views into a 3072x1024 combined sheet, with its `LoadImage` kept for reference display only — for true i2i identity locking use `edit_image` (Qwen 2.1). Select your own source in the i2i workflow's LoadImage node.
 
 ### Master prompt integration
 
@@ -107,7 +105,7 @@ H3 uses the full master through `get_prompt_guidance(model="minimax_h3", task="g
 
 The server removes a single surrounding prompt code fence. For Anima Aesthetic/unknown checkpoints, it removes standalone comma-separated `score_*` tags from both positive and negative prompts, while preserving quoted text verbatim; known Anima base checkpoints retain scores. Generation/batch results disclose any normalization. It does not truncate prompts to editorial word targets or automatically append negative tags that could conflict with the request.
 
-Semantic requirements—intent, lighting, composition, character identity, suitable negatives and inspecting results—remain instructions for the calling LLM, not a guaranteed visual validator. The compact descriptions reflect the September 21 masters and September 22 H3 still master; full-guide reads always return current file contents. If a master changes, refresh the corresponding compact rules in `prompt_rules.py` and restart/reconnect the server. H3 video, audio/music, historical review and backup files do not override active MCP sampling presets. Existing Krea 2, Anima, Qwen and video masters are unchanged.
+Semantic requirements—intent, lighting, composition, character identity, suitable negatives and inspecting results—remain instructions for the calling LLM, not a guaranteed visual validator. The compact rules bundled in tool descriptions (`prompt_rules.py`) are a snapshot; full-guide reads always return the current master file contents. If a master changes, refresh the corresponding compact rules in `prompt_rules.py` and restart/reconnect the server. H3 video, audio/music, historical review and backup files do not override active MCP sampling presets.
 
 ### Instruction Editing
 - `edit_image` — Qwen Image 2.1 (`qwen21`, default, custom 30 steps/CFG 3) or experimental MiniMax H3 (`minimax_h3`, 20 steps/BasicGuider); Krea 2 and Anima are generation-only. Qwen 2511 and the original Qwen backend are retired. For multiple Qwen inputs, the canvas is `<image1>` and references follow in order; a lone canvas uses natural wording without a tag. An optional white-to-edit mask is appended last and also preserves outside pixels exactly. Layer visibility masks are separate; supply `mask_path` or `region=[x,y,width,height]` explicitly. `max_side=1024` controls working resolution; use 2048 for more detail. Qwen accepts up to 16 total images in the installed node (10 recommended), including canvas and mask. Qwen defaults to a 1800-second timeout; H3 uses 3600 seconds.
@@ -151,7 +149,7 @@ These layer operations accept an optional `index` (defaults to the active layer)
 
 Merge-down applies both layers' opacity, masks, and visibility once. Normal blends may have small 8-bit rounding differences. Combinations whose blend depends on deeper layers return an error without changing the document; keep those layers separate or explicitly flatten the document. Undo restores the original layers.
 
-`edit_image` accepts optional `cfg`: Qwen uses conventional CFG; Krea 2 is generation-only, so no `cfg` reaches it. Omitting it preserves the current Qwen 30-step/CFG-3 preset. With `layer_index`, the source is that layer's raw pixels and replacement preserves its mask and other settings. With `output_mode="extract"` (Qwen only), the result becomes a new layer while originals retain their pixels and visibility. Inspect the returned preview and `has_transparency`; actual extraction quality depends on the model output. Qwen Image 2.1 already provides the required RGBA capability, so no separate Layered download is needed.
+`edit_image` accepts optional `cfg`: it overrides the Qwen CFG (omitted = the current Qwen 30-step/CFG-3 preset). H3 ignores `cfg` — its BasicGuider path forces 1.0. With `layer_index`, the source is that layer's raw pixels and replacement preserves its mask and other settings. With `output_mode="extract"` (Qwen only), the result becomes a new layer while originals retain their pixels and visibility. Inspect the returned preview and `has_transparency`; actual extraction quality depends on the model output. Qwen Image 2.1 already provides the required RGBA capability, so no separate Layered download is needed.
 
 ### Selections & Masks
 - `select_rect` — Rectangular mask
@@ -174,9 +172,10 @@ For reusable AI masks: create a selection, call `export_mask(path="selection.png
 
 The second server in this repo (`pixal3d`) is stdio-only and local-first:
 
-- **Image to 3D** — `image_to_3d` turns one local image into a textured GLB (draft: 1024 shape / 2K textures; high: 1536 shape / 4K textures), optionally saving a packed Blender project and a verified checkpoint revision. `pixal3d_status` / `gpu_status_local` check readiness without starting a GPU job.
-- **Asset revisions** — `asset_revision` (checkpoint / restore / accept / history), `inspect_asset`, `review_asset` (six views, PBR/CPU-Cycles reviews, turntables), `prepare_asset` (PBR, retopology, reduce, UV unwrap), `asset_library`, `rig_character` and `assemble_scene`. `live_import_code` prepares safe `bpy` code for the separate Blender MCP.
-- **H3 video** — `generate_video` (text / first-frame / reference modes, draft and final, optional native audio and local LoRAs), `video_batch`, `storyboard_video`, `blender_to_video`, plus `video_status`, `video_job`, `review_video` and `recover_job`. Jobs require a verified GPU pause, are journaled so a disconnect never causes a second submission, and OOM retries need explicit consent.
+- **Image to 3D (5 tools)** — `image_to_3d` turns one local image into a textured GLB (draft: 1024 shape / 2K textures; high: graph defaults, 1536 shape / 4K textures), optionally saving a packed Blender project and a verified checkpoint revision. `pixal3d_status` / `gpu_status_local` check readiness without starting a GPU job. `live_import_code` prepares safe `bpy` code for the separate Blender MCP. `concept_to_draft` is the opt-in one-pause image-batch-then-Pixal3D-draft path.
+- **Asset revisions & finishing (9 tools)** — `asset_revision` (checkpoint / restore / accept / history), `inspect_asset`, `review_asset` (six views, PBR/CPU-Cycles reviews, turntables), `prepare_asset` (PBR, retopology, reduce, UV unwrap), `export_asset` (godot/web/desktop GLB presets, optional LODs and box proxy), `rig_character` (local biped starting rig), `assemble_scene` (packed scene from accepted props), `asset_library` and `creative_memory` (explicit preferences kept separate from verified techniques/failures).
+- **H3 video (7 tools)** — `generate_video` (text / first-frame / reference modes, draft and final, optional native audio and local LoRAs), `video_batch`, `storyboard_video`, `blender_to_video`, plus `video_status`, `video_job` and `draft_with_gemma` (on-request local Gemma 4 prose/shot-prompt drafts). Video submissions require `LLM_HANDOFF=1` and a managed GPU lease: at least 29,000 MiB free, a verified pause, and a re-check before anything is submitted. Jobs are journaled so a disconnect never causes a second submission, and OOM retries need explicit consent.
+- **Recovery, sources & approvals (5 tools)** — `recover_job` (reconcile image/video jobs without resubmitting), `orbit_references` (fixed-scale front/left/back/right references from a verified revision), `select_sources` (rank candidate images), and `studio_approval` (stage exact generation arguments for one-use dashboard approval before expensive `image_to_3d` / `concept_to_draft` runs). `review_loop` coordinates local vs. advisor review of a revision.
 - **Glimmer Studio** — the local workflow tying Pixal3D, Photoshop, Blender and (optionally, only when permitted) an Opus advisor together: checkpoints, reviews, a loopback dashboard (`Glimmer-Studio.cmd`) and one-use generation approvals. Personal project data lives under `CREATIVE_ROOT` (default `%USERPROFILE%\Documents\Glimmer Studio`) and is kept private.
 
 **Works in tandem with [mcp-for-blender](https://github.com/ahujasid/mcp-for-blender)** (run via `uvx mcp-for-blender`, e.g. `mcp-for-blender@2.7.0`, with its Blender add-on connected): `pixal3d` generates and checkpoints the GLB, then `live_import_code` prepares safe `bpy` code that you pass unchanged to the Blender MCP's `execute_blender_code` to import it into the live scene — the open Blender scene is never touched by `pixal3d` itself. `blender_to_video` can also render a trusted `.blend` camera shot on a separate factory-startup Blender and feed it to H3 as a video input. `pixal3d` needs Blender only for this offline import/review work; `image_to_3d` alone does not.
@@ -193,7 +192,9 @@ A local LLM container usually fills the GPU, which makes generation very slow. W
 
 Nothing is stopped when enough GPU memory is free, when a request is invalid, or while the LLM is answering someone else. A detached watchdog restarts the LLM if this server crashes or its client closes. Its log is `.handoff/watchdog.log`.
 
-Set the client's tool timeout to cover generation plus the LLM restart. In Qwen Code that is `mcpServers.<name>.timeout`, in milliseconds. Clients with short limits (Cline and Open WebUI use about 5 minutes) should use `submit_generation_job` and end the reply; the job starts once the LLM has been quiet for 20 seconds. A background job stops if its MCP server process closes.
+Set the client's tool timeout to cover generation plus the LLM restart. Clients with short limits (Cline and Open WebUI use about 5 minutes) should use `submit_generation_job` and end the reply; the job starts once the LLM has been quiet for 20 seconds (background jobs use a fixed 1800s busy-wait; foreground tools use `LLM_HANDOFF_BUSY_WAIT`, default 120s). A background job stops if its MCP server process closes.
+
+The free-VRAM admission thresholds (`gpu_handoff.NEED_MB`) are: Krea 2 18,000 MiB, Qwen 2.1 24,000 MiB, Anima 10,000 MiB, MiniMax H3 (stills and video) 29,000 MiB, upscale and SAM 3 6,000 MiB. If enough memory is already free, the LLM is left running.
 
 With `LLM_HANDOFF=0`, the server never touches the container, and an LLM must ask before stopping it. `searxng` is CPU-only and never needs stopping.
 
@@ -231,11 +232,21 @@ With `LLM_HANDOFF=0`, the server never touches the container, and an LLM must as
   - `sam3.pt` (checkpoints) — SAM 3 point/box prompts via `ImageOnlyCheckpointLoader`
   - `sam3.1_multiplex_fp16.safetensors` (checkpoints) — SAM 3.1 text prompts via `CheckpointLoaderSimple` + `CLIPTextEncode`
 
-  **MiniMax H3 (experimental stills, `minimax_h3`):**
-  - `minimax_h3_fl2va_pruned_int8_convrot.safetensors` (diffusion_models) — text generation
-  - `minimax_h3_ref2va_pruned_int8_convrot.safetensors` (diffusion_models) — reference editing
+  **MiniMax H3 (experimental stills, `minimax_h3`; video uses the same FL2VA/REF2VA weights):**
+  - `minimax_h3_fl2va_pruned_int8_convrot.safetensors` (diffusion_models) — text generation / first-frame video
+  - `minimax_h3_ref2va_pruned_int8_convrot.safetensors` (diffusion_models) — reference editing / reference video
   - `qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors` or `qwen3vl_32b_minimax_h3_int8_convrot.safetensors` (text_encoders)
   - `minimax_h3_video_vae_fp16.safetensors` (vae)
+  - Video additionally needs `ffmpeg` on `PATH` and `LLM_HANDOFF=1` (see [Pixal3D, Glimmer Studio and H3 video](#pixal3d-glimmer-studio-and-h3-video-pixal3d_serverpy)). Optional H3 video LoRAs go in ComfyUI's `models/loras`; `video_status` lists the compatible ones.
+
+  **Pixal3D (`pixal3d` server; `pixal3d_status` reports any missing file):**
+  - `pixal3d_int8_convrot.safetensors` (diffusion_models)
+  - `trellis_2_shape_vae_bf16.safetensors` and `trellis_2_texture_vae_bf16.safetensors` (vae)
+  - `dino_v3_L_naf_fp32.safetensors` (clip_vision)
+  - `moge_2_vitl_normal_fp16.safetensors` (geometry_estimation)
+  - `birefnet.safetensors` (background_removal)
+
+  `get_editing_capabilities` / `pixal3d_status` also accept several fallback weight names for Krea 2, Qwen 2.1 and Anima (e.g. `bf16` / `nvfp4` variants in `editing.model_profiles`); the names above are the ones this install uses.
 
 ### Install Dependencies
 ```bash
@@ -244,7 +255,7 @@ pip install -r requirements.txt
 ```
 
 ### Configure MCP Client
-Add to your MCP client configuration (e.g., Claude Desktop `claude_desktop_config.json`):
+Add to your MCP client configuration — Claude Code (`~/.claude.json` or a project `.mcp.json`), Cline, or Claude Desktop (`claude_desktop_config.json`):
 
 ```json
 {
@@ -308,7 +319,7 @@ The server can also serve Open WebUI over MCP **streamable-HTTP** — it registe
 Known limitations (details in `MEMORY.md`):
 
 - Open WebUI discards the MCP `initialize` instructions, so the GPU batching rule never reaches the OWUI model. Compensate in the OWUI model's system prompt: use a distinct `session_id` per chat and include a summary of the GPU batching rule. Claude Code and Cline receive the instructions natively.
-- OWUI caps tool calls at `AIOHTTP_CLIENT_TIMEOUT_TOOL_SERVER` (default 300 s). Long Krea 2/Qwen edits (up to 1800 s server-side) fail unless the container is run with `AIOHTTP_CLIENT_TIMEOUT_TOOL_SERVER=1800`. The current container already has it; if you ever recreate the container (e.g. via a local Docker manager script), include that env var in `docker run`.
+- OWUI caps tool calls at `AIOHTTP_CLIENT_TIMEOUT_TOOL_SERVER` (default 300 s). Long Krea 2/Qwen edits (up to 1800 s server-side) fail unless the container is run with `AIOHTTP_CLIENT_TIMEOUT_TOOL_SERVER=1800`; include that env var whenever you (re)create the container.
 - OWUI chat uploads land in OWUI storage, not Windows paths — `open_image` cannot see them directly. Use `export` to a shared folder, then `open_image` with that path.
 
 ### Environment Variables
@@ -325,22 +336,26 @@ See [`.env_example`](.env_example) for a complete reference. Key variables:
 | `COMFYUI_PYTHON` | *(required for auto-start)* | Path to ComfyUI's embedded `python.exe` |
 | `COMFYUI_MAIN` | *(required for auto-start)* | Path to ComfyUI's `main.py` |
 | `COMFYUI_ARGS` | `--windows-standalone-build` | Extra startup arguments |
-| `COMFYUI_AUTO_KILL` | code default `0`; `1` recommended | Kill after generation (`0`=VRAM pressure mode, `1`=idle timeout mode) |
-| `COMFYUI_IDLE_TIMEOUT` | code default `60`; `120` recommended | Seconds of inactivity before auto-kill (when AUTO_KILL=1). Short values force a cold start for almost every image |
-| `LLM_HANDOFF` | `0` | `1` pauses the local LLM container while a generation tool needs its GPU memory |
+| `COMFYUI_AUTO_KILL` | code default `0`; `1` recommended | `1` = idle-kill ComfyUI after `COMFYUI_IDLE_TIMEOUT` (queue-guarded). `0` = ComfyUI stays up; workflows only call `free_memory()` afterwards |
+| `COMFYUI_IDLE_TIMEOUT` | code default `60`; `120` recommended | Seconds of inactivity before idle-kill (only when AUTO_KILL=1). Short values force a cold start for almost every image |
+| `COMFYUI_INPUT_DIR` / `COMFYUI_OUTPUT_DIR` | auto-detected | Override ComfyUI `input` / `output` folders (used by the `pixal3d` server and job recovery) |
+| `LLM_HANDOFF` | `0` | `1` pauses the local LLM container while a generation tool needs its GPU memory. **Required** for H3 video submissions |
 | `LLM_HANDOFF_PORT` | `11434` | Host port that identifies the LLM container |
-| `LLM_HANDOFF_BUSY_WAIT` | `120` | Seconds to wait for other LLM requests before giving up (background jobs wait up to 30 minutes) |
+| `LLM_HANDOFF_BUSY_WAIT` | `120` | Foreground: seconds to wait for other LLM requests before giving up. Background jobs use a fixed 1800s busy-wait instead |
 | `LLM_HANDOFF_LOCK_WAIT` | `1800` | Seconds to wait for another MCP session that is generating |
 | `LLM_HANDOFF_READY_TIMEOUT` | `420` | Seconds to wait for the restarted LLM to answer |
 | `COMFYUI_START_TIMEOUT` | `180` | Seconds to wait for ComfyUI to start |
-| `VRAM_PRESSURE_THRESHOLD_MB` | `8192` | Kill ComfyUI if free VRAM drops below this (MB) |
-| `WEBSOCKET_TIMEOUT` | `600` | Seconds to wait for workflow completion |
+| `VRAM_PRESSURE_THRESHOLD_MB` | `8192` | Currently only referenced by the uncalled `free_or_kill_based_on_pressure` helper in `server.py` — live paths do not use it to kill ComfyUI (idle-kill does that). Do not rely on it |
+| `WEBSOCKET_TIMEOUT` | `600` | Seconds to wait for workflow completion (fallback when a tool does not set its own timeout, e.g. Anima generation) |
 | `MAX_UNDO_STEPS` | `20` | Maximum undo history entries |
 | `MAX_UNDO_MEMORY_MB` | `1024` | Uncompressed undo history kept per document; older steps beyond it are compressed, not dropped |
 | `LOG_LEVEL` | `WARNING` | Logging verbosity (`DEBUG`, `INFO`, `WARNING`, `ERROR`) |
 | `PIXAL3D_BLENDER` | `blender.exe` | Blender executable used by the `pixal3d` server for offline revision/review work |
 | `CREATIVE_ROOT` | `%USERPROFILE%\Documents\Glimmer Studio` | Private folder for Glimmer Studio project data (revisions, jobs, dashboard state). Set it to the same absolute folder in every shell that launches the `pixal3d` server or the dashboard. Keep it private. |
 | `GLIMMER_VIDEO_DIR` | *(empty)* | When set, finished H3 MP4s are also hard-linked into a `YYYY-MM` library under this folder (same NTFS volume as ComfyUI output). Deleting a library entry leaves the original; editing one in place edits the original. Unset disables indexing. |
+| `MCP_DEBUG_LOG` | `0` | Set to a file path to enable ComfyUI debug logging (`comfy_client.py`); `0` disables it |
+| `MCP_LOG_LEVEL` | `INFO` | Log level for the streamable-HTTP (`run_openwebui.bat`) entry point; stdio uses `LOG_LEVEL` |
+| `STUDIO_CHECKPOINTS` / `STUDIO_JOBS` / `STUDIO_EDITS` / `STUDIO_MULTIVIEW` / `STUDIO_COMBINED` | `1` | Set any of these to `0` to disable that `pixal3d` feature (checkpointing, job journal, finishing edits, orbit multiview, combined concept drafts). Internal only: `GLIMMER_VIDEO_PERMITS` is set by the server for its Claude Code hook, not by the user. |
 
 ## Architecture
 
@@ -357,9 +372,12 @@ mcp-photoshop-server/
 ├── jobs.py             # Process-owned background generation, progress and graceful cancellation
 ├── gpu_handoff.py      # Pauses the local LLM container during generation; includes the restart watchdog
 ├── pixal3d_server.py   # Second MCP server (`pixal3d`): Pixal3D image-to-3D, asset revisions/reviews, H3 video; reuses comfy_client + gpu_handoff
-├── studio*.py, asset_*.py, blender_*.py, finishing.py, assembly.py, review.py, critique.py, sources.py
-│                       # Glimmer Studio: revisions, catalog, PBR/retopology, rigging, scene assembly, review loops
+├── studio*.py, asset_*.py, blender_*.py, finishing.py, assembly.py, review.py, critique.py, sources.py, joblog.py
+│                       # Glimmer Studio: revisions, catalog, PBR/retopology, rigging, scene assembly, review loops, job journal
 ├── video_*.py          # H3 video: generate_video / batch / storyboard / Blender shots, GPU admission, job journal, LoRA checks, Gemma review
+├── dashboard.html, dashboard_video.py, studio_dashboard.py, advisor_guard.py, studio_prompt_gate.py
+│                       # Loopback Glimmer Studio dashboard, Opus-advisor privacy hook, one-use video permits
+├── checks/             # Local verification / installation scripts (not MCP tools)
 ├── workflows/          # ComfyUI UI + API graphs, incl. pixal3d_image_to_model and pixal3d_multiview
 ├── requirements.txt    # Python dependencies
 ├── masters/            # Fallback master folder: blank example templates of the five expected files (the active directory comes from MASTER_PROMPT_DIR in .env)

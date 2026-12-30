@@ -83,11 +83,6 @@ def resolve_master_prompt_dir():
 
 MASTER_PROMPT_DIR = resolve_master_prompt_dir()
 
-# VRAM pressure management: kill ComfyUI entirely if free VRAM drops below this
-# threshold, otherwise just call free_memory(). Default 8192 MB (8 GB) for a
-# 32 GB GPU shared with vLLM. Set via VRAM_PRESSURE_THRESHOLD_MB env var.
-VRAM_PRESSURE_THRESHOLD_MB = int(os.getenv("VRAM_PRESSURE_THRESHOLD_MB", "8192"))
-
 # GPU handoff (gpu_handoff.py): pause the GPU container serving the local LLM while a
 # generation tool runs, then restart it before the tool returns. Off unless LLM_HANDOFF=1.
 LLM_HANDOFF = os.getenv("LLM_HANDOFF", "0") == "1"

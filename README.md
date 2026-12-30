@@ -268,8 +268,7 @@ Add to your MCP client configuration — Claude Code (`~/.claude.json` or a proj
         "COMFYUI_PYTHON": "<path-to-comfyui>/python_embeded/python.exe",
         "COMFYUI_MAIN": "<path-to-comfyui>/ComfyUI/main.py",
         "COMFYUI_AUTO_KILL": "1",
-        "COMFYUI_IDLE_TIMEOUT": "120",
-        "VRAM_PRESSURE_THRESHOLD_MB": "8192"
+        "COMFYUI_IDLE_TIMEOUT": "120"
       }
     },
     "pixal3d": {
@@ -345,7 +344,6 @@ See [`.env_example`](.env_example) for a complete reference. Key variables:
 | `LLM_HANDOFF_LOCK_WAIT` | `1800` | Seconds to wait for another MCP session that is generating |
 | `LLM_HANDOFF_READY_TIMEOUT` | `420` | Seconds to wait for the restarted LLM to answer |
 | `COMFYUI_START_TIMEOUT` | `180` | Seconds to wait for ComfyUI to start |
-| `VRAM_PRESSURE_THRESHOLD_MB` | `8192` | Currently only referenced by the uncalled `free_or_kill_based_on_pressure` helper in `server.py` — live paths do not use it to kill ComfyUI (idle-kill does that). Do not rely on it |
 | `WEBSOCKET_TIMEOUT` | `600` | Seconds to wait for workflow completion (fallback when a tool does not set its own timeout, e.g. Anima generation) |
 | `MAX_UNDO_STEPS` | `20` | Maximum undo history entries |
 | `MAX_UNDO_MEMORY_MB` | `1024` | Uncompressed undo history kept per document; older steps beyond it are compressed, not dropped |

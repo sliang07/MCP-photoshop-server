@@ -29,7 +29,7 @@ def TextContent(text="", **kwargs):
 from config import (
     COMFYUI_URL, DEFAULT_WIDTH, DEFAULT_HEIGHT, WEBSOCKET_TIMEOUT,
     MODEL_UPSCALE_FACE, MODEL_UPSCALE_ANIME, MODEL_UPSCALE_GENERAL,
-    COMFYUI_AUTO_KILL, VRAM_PRESSURE_THRESHOLD_MB, LLM_HANDOFF,
+    COMFYUI_AUTO_KILL, LLM_HANDOFF,
 )
 from comfy_client import ComfyUIClient
 from canvas import Canvas, BLEND_MODES
@@ -122,53 +122,6 @@ def _load_job_styles(jobs):
     return styles
 
 
-async def free_or_kill_based_on_pressure(comfy_client: ComfyUIClient) -> None:
-    """Decide whether to free memory or kill ComfyUI based on VRAM pressure.
-
-    If free VRAM is below VRAM_PRESSURE_THRESHOLD_MB, kill ComfyUI entirely to
-    release all VRAM (CUDA context, allocator pools, model weights) so vLLM
-    gets full access. Otherwise, just free_memory() to unload models while
-    keeping the process warm for fast subsequent calls.
-
-    Falls back to nvidia-smi if ComfyUI's /system_stats doesn't provide VRAM info.
-    """
-    threshold_bytes = VRAM_PRESSURE_THRESHOLD_MB * 1024 * 1024
-
-    # Try ComfyUI system_stats first
-    free_vram_bytes = None
-    try:
-        stats = await comfy_client.get_system_stats()
-        # ComfyUI may report vram_free in different key paths depending on version
-        system = stats.get("system", {})
-        free_vram_bytes = system.get("vram_free") or system.get("gpu_free")
-    except Exception:
-        pass
-
-    # Fallback: read from nvidia-smi
-    if free_vram_bytes is None:
-        try:
-            result = subprocess.run(
-                ["nvidia-smi", "--query-gpu=memory.free", "--format=csv,nounits,noheader"],
-                capture_output=True, text=True, timeout=5,
-            )
-            # Take the first GPU's free memory
-            free_mb = float(result.stdout.strip().split("\n")[0].strip())
-            free_vram_bytes = free_mb * 1024 * 1024
-        except Exception:
-            # Can't determine VRAM — default to free_memory (safe fallback)
-            logger.debug("Could not read VRAM stats, falling back to free_memory()...")
-            await comfy_client.free_memory()
-            return
-
-    free_mb_display = free_vram_bytes / 1024 / 1024
-    if free_vram_bytes < threshold_bytes:
-        logger.warning("Low VRAM (%.0f MB free < %d MB threshold), killing ComfyUI...", free_mb_display, VRAM_PRESSURE_THRESHOLD_MB)
-        await comfy_client.kill_comfyui()
-    else:
-        logger.info("Sufficient VRAM (%.0f MB free >= %d MB threshold), calling free_memory()...", free_mb_display, VRAM_PRESSURE_THRESHOLD_MB)
-        await comfy_client.free_memory()
-
-
 # ======================================================================= #
 #  Workflow builders
 # ======================================================================= #
@@ -202,9 +155,9 @@ def build_upscale_workflow(
 async def run_workflow(workflow: dict, output_type: str = "images", timeout: Optional[int] = None) -> Optional[bytes]:
     """Submit workflow, wait for completion, return result bytes.
 
-    Uses VRAM pressure management: after each generation, calls
-    free_or_kill_based_on_pressure() to either free memory or kill ComfyUI
-    depending on VRAM pressure from vLLM.
+    With auto-kill off, only free_memory() is called after a workflow
+    (see the fallback path below); idle-kill is the only path that
+    stops ComfyUI.
 
     comfy.run_workflow_and_wait() pre-fetches output bytes into
     history["_cached_file_bytes"] BEFORE auto-killing ComfyUI (when

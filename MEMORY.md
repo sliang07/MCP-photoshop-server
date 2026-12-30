@@ -1,8 +1,30 @@
 # Memory Bank — MCP Photoshop Server
 
-> Last updated: 2026-12-24
+> Last updated: 2026-12-29
 > Current generation/editing behavior: `generate_image` defaults to Krea 2 Turbo (`krea2`, 8 steps, `er_sde`/simple, CFG 1.0 distilled) — generation only. `edit_image` defaults to Qwen Image 2.1 (`qwen21`, user-requested 30 steps, CFG 3, Euler/simple); `outpaint` accepts `qwen21` only. `qwen` and `qwen2511` are retired; the FLUX.2 Dev (`flux2`) backend is removed. Earlier FLUX.2/Klein sampling values below are historical.
+> Second server: `pixal3d_server.py` (26 tools) adds Pixal3D image-to-3D, verified asset revisions/reviews and local MiniMax H3 video. Video requires `LLM_HANDOFF=1` and a managed GPU lease (29,000 MiB free). Primary client is Claude Code; Cline and Open WebUI are still supported.
 > Location: project root of this repository (mcp-photoshop-server)
+
+## 2026-12-29 README audit against code, MEMORY and GPU handoff; remove dead VRAM helper
+
+- Audited `README.md` by extracting the real tool registries from `server.py` (45), `editing.py` (5) and the 12 `pixal3d` modules (26) and diffing them against `config.py`, `editing.model_profiles`, `comfy_client.py`, `gpu_handoff.py`, `workflows/` and this file. Photoshop tool count (50) was right; the Pixal3D inventory was not.
+- Corrected: idle shutdown is `COMFYUI_IDLE_TIMEOUT` (default 60s, 120s recommended, queue-guarded, only with `COMFYUI_AUTO_KILL=1`) — the five-second value was only a live test setting (see 2026-09-22 Idle cleanup follow-up). Completed the Pixal3D inventory (26 tools; dropped the nonexistent `review_video`, added `export_asset`, `creative_memory`, `orbit_references`, `select_sources`, `concept_to_draft`, `studio_approval`, `draft_with_gemma`). Added Pixal3D model prerequisites from `workflows/api/pixal3d_image_to_model.json`, the `ffmpeg` + `LLM_HANDOFF=1` requirements for H3 video, the `gpu_handoff.NEED_MB` thresholds (Krea 2 18000, Qwen 24000, Anima 10000, H3 29000, upscale/SAM 6000 MiB) and the foreground (120s) vs background (fixed 1800s) busy-wait distinction. Character-sheet workflows are local-only (`krea2-setup` folder), not in the repo; the two Pixal3D workflow graphs are API-only. Primary client is Claude Code.
+- Removed the uncalled `free_or_kill_based_on_pressure()` helper from `server.py`, its `VRAM_PRESSURE_THRESHOLD_MB` import and the `config.py` definition (plus the README/`.env_example` references). It was defined but never called — `run_workflow` only calls `free_memory()` when auto-kill is off; idle-kill is the only path that stops ComfyUI. No live behaviour changed; 336 tests pass.
+- No Claude co-author trailers: the two commits that carried `Co-Authored-By: Claude Code` were reworded and force-pushed (`--force-with-lease`); history now has 0 trailers. Standing preference: never add Claude attribution to this repo's commits.
+- This file's own stale sections were corrected in the same pass (VRAM pressure / `server.py` architecture rows below), rather than left describing removed code.
+
+## 2026-12-28 MiniMax H3 video through the pixal3d server
+
+- `pixal3d_server.py` now hosts local H3 video: `generate_video` (text / first-frame / reference, draft and final, optional native audio and local LoRAs), `video_batch`, `storyboard_video` (last-frame continuity), `blender_to_video` (CPU camera-shot renders as traceable H3 inputs), plus `video_status`, `video_job` and `draft_with_gemma` (on-request local Gemma 4 drafts only). Video uses the same FL2VA/REF2VA weights as H3 stills; the video prompt guide is `minimax_prompt.txt`, distinct from the still-image master.
+- Admission is mandatory and verified: `video_runtime.MIN_FREE = 29000` MiB, `LLM_HANDOFF=1` required, managed GPU lease with a pause re-check before submission (`gpu_handoff.py`). Jobs are journaled and reconciled by prompt ID/graph identity, so a disconnect or connection loss never causes a second submission; OOM retries are one explicit-consent `smaller_draft` only. Per-shot records keep actual settings, source hashes, graph, measurements and sampled memory.
+- `video_h3.publish_clip` indexes finished MP4s as hard links by `YYYY-MM` under `GLIMMER_VIDEO_DIR` (same NTFS volume as ComfyUI output); the verified project copy stays separate. Collisions are skipped with a warning. `video_status.loras` lists shape-checked local LoRAs; strength defaults to 1.0, zero bypasses.
+- Studio dashboard shows verified clips, sequences, live sampling and median-based estimates; a Claude Code hook (`video_guard.py`) blocks direct raw ComfyUI video submissions and prompts while Studio holds the GPU lock.
+
+## 2026-12-27 Pixal3D asset revisions, Glimmer Studio and job recovery
+
+- `pixal3d_server.py` grew from a single `image_to_3d` tool into a 26-tool server: verified Blender revisions (`asset_revision` checkpoint/restore/accept/history, `inspect_asset`, `review_asset` six-view/PBR/turntable), `prepare_asset` (PBR, retopology, reduce, UV unwrap), `export_asset` (godot/web/desktop presets), `rig_character` and `assemble_scene`, `asset_library` and `creative_memory` (explicit preferences separate from verified techniques/failures).
+- Job recovery: ComfyUI and batch jobs are journaled (`joblog.py`) and reconciled by prompt ID and graph identity; `recover_job` inspects queue/history/disk without regenerating. Candidate ranking, orbit references and calibrated multi-view reconstruction support one-reservation drafts.
+- Glimmer Studio: on-demand loopback dashboard (`Glimmer-Studio.cmd`) with revision restore and one-use `studio_approval` before expensive `image_to_3d` / `concept_to_draft` runs; private Glimmer/Gemma GPU handoffs are supervised while retaining session and port; advisor routing is guarded so local-only sessions cannot reach the Opus advisor. `live_import_code` prepares safe `bpy` for the separate Blender MCP — `pixal3d` never touches an open Blender scene.
 
 ## 2026-12-24 Faster canvas work and cold starts
 
@@ -221,11 +243,7 @@
 - **Pre-fetch output**: Downloads result bytes BEFORE killing ComfyUI when auto-kill is enabled
 - **Retry logic**: If ComfyUI fails to start, stops only its owned process and retries once after the port clears; a foreign listener or failed cleanup returns an error
 
-**VRAM Pressure Management:**
-- **Adaptive cleanup**: After each generation, checks free VRAM via ComfyUI system_stats or nvidia-smi
-- **Kill threshold**: If free VRAM < 8192 MB, kills ComfyUI entirely to release all VRAM for vLLM
-- **Free memory**: If sufficient VRAM, calls free_memory() to unload models while keeping process warm
-- **Configured via**: `VRAM_PRESSURE_THRESHOLD_MB` (default: 8192)
+**VRAM cleanup (removed 2026-12-29):** the old `free_or_kill_based_on_pressure()` heuristic was defined but never called and has been deleted. With `COMFYUI_AUTO_KILL=0`, workflows only call `free_memory()` afterwards; idle-kill (`COMFYUI_IDLE_TIMEOUT`, queue-guarded) is the only path that stops ComfyUI. GPU admission for generation/video is handled by the `gpu_handoff` `NEED_MB` thresholds instead.
 
 **OOM Issue:** Running ComfyUI directly (without auto-kill) causes major OOM when shared with vLLM on a 32GB GPU. The idle timeout (60s) balances convenience (chaining tools) with VRAM management (killing when idle).
 
@@ -235,13 +253,13 @@
 
 | File | Purpose | Key Classes/Functions |
 |------|---------|----------------------|
-| `config.py` | Configuration constants, model names, ComfyUI lifecycle | `COMFYUI_URL`, `COMFYUI_START_CMD`, `COMFYUI_PYTHON`, `COMFYUI_MAIN`, `COMFYUI_ARGS`, `COMFYUI_AUTO_KILL`, `COMFYUI_IDLE_TIMEOUT`, `COMFYUI_START_TIMEOUT`, `WEBSOCKET_TIMEOUT`, `VRAM_PRESSURE_THRESHOLD_MB` |
+| `config.py` | Configuration constants, model names, ComfyUI lifecycle | `COMFYUI_URL`, `COMFYUI_START_CMD`, `COMFYUI_PYTHON`, `COMFYUI_MAIN`, `COMFYUI_ARGS`, `COMFYUI_AUTO_KILL`, `COMFYUI_IDLE_TIMEOUT`, `COMFYUI_START_TIMEOUT`, `WEBSOCKET_TIMEOUT`, `LLM_HANDOFF*` |
 | `comfy_client.py` | ComfyUI API wrapper with auto-start/idle-kill lifecycle | `ComfyUIClient`: `start_comfyui()`, `kill_comfyui()`, `run_workflow_and_wait()`, `batch_run_workflows()`, `_listen_for_many()`, `_schedule_idle_kill()`, `_cancel_idle_kill()`, `submit_workflow()`, `upload_image()`, `get_output_file()`, `free_memory()` |
 | `canvas.py` | Layered document model with blend modes | `Canvas`: layers with 12 blend modes (all non-normal modes alpha-aware via `_blend_with_alpha` since 2026-09-18), masks, undo/redo stack (20 steps; unchanged pixels are shared between steps), `resize_canvas()`, `composite()`, `composite_rgb()`, `BLEND_MODES` dict |
 | `session.py` | Per-session document management | `SessionManager`: `get_or_create()`, `get()`, `create()`, `replace()`, `delete()`, `get_default_session()`, `list_sessions()` |
 | `project.py` | Local layered-project persistence | `save_project()`, `load_project()`; atomic save, versioned manifest and lossless PNG members |
 | `jobs.py` | Process-owned background generation | `GenerationJobs`: submit, status, list, graceful cancel; serial workers and per-image results |
-| `server.py` | MCP server + all tool registrations + workflow builders | 45 `@app.tool()` registrations (canvas tools take `session_id`), `GPU_BATCH_RULE` passed as FastMCP `instructions`, `build_upscale_workflow` (outpaint reuses `editing.build_edit_workflow` with server-side PIL padding), `run_workflow()` helper, `free_or_kill_based_on_pressure()` |
+| `server.py` | MCP server + all tool registrations + workflow builders | 45 `@app.tool()` registrations (canvas tools take `session_id`), `GPU_BATCH_RULE` passed as FastMCP `instructions`, `build_upscale_workflow` (outpaint reuses `editing.build_edit_workflow` with server-side PIL padding), `run_workflow()` helper |
 | `editing.py` | Generation and instruction editing backends + live capabilities | 5 `@app.tool()` registrations: `edit_image` (qwen21 default / minimax_h3; krea2 and anima are generation-only; references, masks, layer editing and extraction), `export_mask`, `semantic_select` (SAM 3 text/point/box), `get_editing_capabilities`, `preview_canvas`; `model_profiles`, `build_generation_workflow`, `build_edit_workflow` / `build_semantic_select_workflow` |
 | `prompt_rules.py` | Master prompt integration | Tool description rules, current master-file reader, outer-fence and Anima score-tag normalization |
 | `requirements.txt` | Python dependencies | `mcp<2.0.0`, `Pillow>=10.1.0`, `httpx>=0.27.0`, `websockets>=12.0`, `numpy>=1.24.0`, `python-dotenv>=1.0.0` |
@@ -384,11 +402,8 @@
 5. Failure and cancellation also rearm guarded idle cleanup; they do not immediately kill other clients' queued work
 6. Pre-fetches output file bytes via `/view` endpoint before any kill
 
-### VRAM Pressure Management (when `COMFYUI_AUTO_KILL=0`, default)
-- After each generation, `free_or_kill_based_on_pressure()` checks free VRAM
-- Reads from ComfyUI `/system_stats` API first, falls back to `nvidia-smi`
-- If free VRAM < `VRAM_PRESSURE_THRESHOLD_MB` (default 8192): kills ComfyUI to release all VRAM
-- If free VRAM >= threshold: calls `free_memory()` to unload models, keeps process warm
+### With `COMFYUI_AUTO_KILL=0` (default)
+- No idle-kill. After a workflow, `run_workflow` only calls `free_memory()` to unload models and keeps ComfyUI warm. The former VRAM-pressure kill heuristic was uncalled and removed 2026-12-29; `LLM_HANDOFF=1` is the mechanism that pauses the LLM / reserves GPU memory instead.
 
 ### Key Configuration
 | Variable | Default | Description |
@@ -401,7 +416,6 @@
 | `COMFYUI_IDLE_TIMEOUT` | code default `60`; `120` recommended | Seconds of inactivity before auto-killing (when AUTO_KILL=1). The GPU handoff closes ComfyUI itself before the LLM returns |
 | `COMFYUI_START_TIMEOUT` | `180` | Seconds to wait for ComfyUI startup |
 | `WEBSOCKET_TIMEOUT` | `600` | Seconds to wait for workflow completion (10 min) |
-| `VRAM_PRESSURE_THRESHOLD_MB` | `8192` | Kill ComfyUI if free VRAM below this (MB) |
 
 ### Environment Variables
 | Variable | Default | Description |
@@ -440,7 +454,7 @@
 - **Session Management** — Canvas instances keyed by session ID, default session: "default"
 - **ComfyUI Auto-Start** — Eliminates manual ComfyUI startup
 - **Pre-Fetch Output** — Downloads result before killing ComfyUI
-- **VRAM Pressure Management** — Adaptive cleanup based on VRAM pressure from vLLM
+- **VRAM Pressure Management** — *Historical only*: the old adaptive kill/free heuristic was uncalled and removed 2026-12-29; idle-kill and `gpu_handoff` admission replace it
 - **No External Test Scripts** — All testing done through MCP tool calls, not standalone Python scripts
 - **No Video Tools** — Video generation removed due to OOM issues (H3 + LTX models too large for shared GPU with vLLM)
 - **All Logging via Python logging** — No `print()` calls; use `logger.info/warning/debug/error` throughout
@@ -502,8 +516,7 @@ python server.py
         "COMFYUI_PYTHON": "<path-to-comfyui>/python_embeded/python.exe",
         "COMFYUI_MAIN": "<path-to-comfyui>/ComfyUI/main.py",
         "COMFYUI_AUTO_KILL": "1",
-        "COMFYUI_IDLE_TIMEOUT": "120",
-        "VRAM_PRESSURE_THRESHOLD_MB": "8192"
+        "COMFYUI_IDLE_TIMEOUT": "120"
       }
     }
   }

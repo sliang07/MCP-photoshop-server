@@ -13,7 +13,7 @@ This repository ships **two MCP servers** that share one ComfyUI install, one GP
 
 Register both in your MCP client (see [Configure MCP Client](#configure-mcp-client)). The `pixal3d` server reuses the `photoshop` server's ComfyUI and GPU code — it does not need a separate ComfyUI. Export a Photoshop canvas with `export` first, then pass the PNG to `image_to_3d`.
 
-> **Designed for use with [Cline](https://github.com/cline/cline)** — an AI-powered coding assistant (stdio transport) — **and Open WebUI** (MCP streamable-HTTP transport). This server integrates as an MCP tool provider to enable image generation and editing directly from your Cline workflow or Open WebUI chat.
+> **Primarily designed for [Claude Code](https://claude.com/claude-code)** (stdio transport; the `pixal3d` server, Glimmer Studio and H3 video tools are Claude Code workflows — see [STUDIO.md](STUDIO.md) and [VIDEO.md](VIDEO.md)) — **also usable with [Cline](https://github.com/cline/cline)** (stdio transport) **and Open WebUI** (MCP streamable-HTTP transport). This server integrates as an MCP tool provider to enable image generation and editing directly from your Claude Code, Cline or Open WebUI chat.
 
 ## Instruction editing upgrade
 
@@ -179,6 +179,8 @@ The second server in this repo (`pixal3d`) is stdio-only and local-first:
 - **H3 video** — `generate_video` (text / first-frame / reference modes, draft and final, optional native audio and local LoRAs), `video_batch`, `storyboard_video`, `blender_to_video`, plus `video_status`, `video_job`, `review_video` and `recover_job`. Jobs require a verified GPU pause, are journaled so a disconnect never causes a second submission, and OOM retries need explicit consent.
 - **Glimmer Studio** — the local workflow tying Pixal3D, Photoshop, Blender and (optionally, only when permitted) an Opus advisor together: checkpoints, reviews, a loopback dashboard (`Glimmer-Studio.cmd`) and one-use generation approvals. Personal project data lives under `CREATIVE_ROOT` (default `%USERPROFILE%\Documents\Glimmer Studio`) and is kept private.
 
+**Works in tandem with [mcp-for-blender](https://github.com/ahujasid/mcp-for-blender)** (run via `uvx mcp-for-blender`, e.g. `mcp-for-blender@2.7.0`, with its Blender add-on connected): `pixal3d` generates and checkpoints the GLB, then `live_import_code` prepares safe `bpy` code that you pass unchanged to the Blender MCP's `execute_blender_code` to import it into the live scene — the open Blender scene is never touched by `pixal3d` itself. `blender_to_video` can also render a trusted `.blend` camera shot on a separate factory-startup Blender and feed it to H3 as a video input. `pixal3d` needs Blender only for this offline import/review work; `image_to_3d` alone does not.
+
 Start with [STUDIO.md](STUDIO.md) for the 3D workflow, [VIDEO.md](VIDEO.md) for H3 video, and [H3-OPERATIONS.md](H3-OPERATIONS.md) for LoRAs, GPU admission and rollback. Finished H3 clips can also be indexed as hard links by month under `GLIMMER_VIDEO_DIR` (see VIDEO.md).
 
 ### GPU handoff with a local LLM
@@ -282,7 +284,7 @@ The `pixal3d` entry shares the same `COMFYUI_*` values as `photoshop` (both serv
 
 ### Using with Open WebUI
 
-The server can also serve Open WebUI over MCP **streamable-HTTP** — it registers as an **external tool server**, so it appears in chat as the **"Mcp Photoshop" tool** (enabled per-chat via the Tools panel, which requires the "Direct Tool Servers" user permission). Each client gets its own server process, so Cline's stdio connection is unaffected.
+The server can also serve Open WebUI over MCP **streamable-HTTP** — it registers as an **external tool server**, so it appears in chat as the **"Mcp Photoshop" tool** (enabled per-chat via the Tools panel, which requires the "Direct Tool Servers" user permission). Each client gets its own server process, so stdio clients (Claude Code, Cline) are unaffected.
 
 1. Double-click `run_openwebui.bat` in this folder. It sets `MCP_TRANSPORT=streamable-http` and `MCP_HTTP_HOST=0.0.0.0` (endpoint `/mcp`); the transport allowlist admits local/Docker clients by default and tailnet peers configured in `.env` (`MCP_HTTP_ALLOWED_HOSTS`), keeping the LAN itself blocked; logs append to `mcp_http.log`.
 2. Register the tool server in Open WebUI — admin only, the personal Integrations page accepts OpenAPI servers only. Two ways:
@@ -305,7 +307,7 @@ The server can also serve Open WebUI over MCP **streamable-HTTP** — it registe
 
 Known limitations (details in `MEMORY.md`):
 
-- Open WebUI discards the MCP `initialize` instructions, so the GPU batching rule never reaches the OWUI model. Compensate in the OWUI model's system prompt: use a distinct `session_id` per chat and include a summary of the GPU batching rule. Cline receives the instructions natively.
+- Open WebUI discards the MCP `initialize` instructions, so the GPU batching rule never reaches the OWUI model. Compensate in the OWUI model's system prompt: use a distinct `session_id` per chat and include a summary of the GPU batching rule. Claude Code and Cline receive the instructions natively.
 - OWUI caps tool calls at `AIOHTTP_CLIENT_TIMEOUT_TOOL_SERVER` (default 300 s). Long Krea 2/Qwen edits (up to 1800 s server-side) fail unless the container is run with `AIOHTTP_CLIENT_TIMEOUT_TOOL_SERVER=1800`. The current container already has it; if you ever recreate the container (e.g. via a local Docker manager script), include that env var in `docker run`.
 - OWUI chat uploads land in OWUI storage, not Windows paths — `open_image` cannot see them directly. Use `export` to a shared folder, then `open_image` with that path.
 
@@ -314,7 +316,7 @@ See [`.env_example`](.env_example) for a complete reference. Key variables:
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `MCP_TRANSPORT` | `stdio` | MCP transport: `stdio` (default, e.g. Cline) or `streamable-http` (Open WebUI; served at `/mcp`) |
+| `MCP_TRANSPORT` | `stdio` | MCP transport: `stdio` (default, e.g. Claude Code or Cline) or `streamable-http` (Open WebUI; served at `/mcp`) |
 | `MCP_HTTP_HOST` | `127.0.0.1` | Bind address for the streamable-HTTP server; `0.0.0.0` (set by `run_openwebui.bat`) also admits tailnet peers via the allowlist |
 | `MCP_HTTP_ALLOWED_HOSTS` | *(empty)* | Optional comma-separated `host:port` patterns (e.g. a tailnet IP and MagicDNS name) admitted as Host + `http://` Origin; machine-specific, belongs in `.env` |
 | `MASTER_PROMPT_DIR` | `masters/` fallback (repository-local, next to `server.py`; blank example templates) | Directory containing the current Krea 2, Anima, Qwen and H3 master files; used when it points to an existing directory, read by `get_prompt_guidance` |

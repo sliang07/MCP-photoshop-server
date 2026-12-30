@@ -4,6 +4,15 @@ A local MCP (Model Context Protocol) server that combines **Photoshop-style imag
 
 This is a standalone editor; it does not control the Adobe Photoshop application.
 
+This repository ships **two MCP servers** that share one ComfyUI install, one GPU-handoff lifecycle and one `.env`:
+
+| Entry point | Server name | What it does |
+|---|---|---|
+| `server.py` | `photoshop` | Canvas/layer editor, AI generation and instruction editing (Krea 2, Qwen Image 2.1, Anima, MiniMax H3 stills). 50 tools. |
+| `pixal3d_server.py` | `pixal3d` | Pixal3D image-to-3D, verified asset revisions/reviews, Glimmer Studio, and local MiniMax H3 **video** (`generate_video`, batches, storyboards, Blender camera shots). |
+
+Register both in your MCP client (see [Configure MCP Client](#configure-mcp-client)). The `pixal3d` server reuses the `photoshop` server's ComfyUI and GPU code — it does not need a separate ComfyUI. Export a Photoshop canvas with `export` first, then pass the PNG to `image_to_3d`.
+
 > **Designed for use with [Cline](https://github.com/cline/cline)** — an AI-powered coding assistant (stdio transport) — **and Open WebUI** (MCP streamable-HTTP transport). This server integrates as an MCP tool provider to enable image generation and editing directly from your Cline workflow or Open WebUI chat.
 
 ## Instruction editing upgrade
@@ -161,7 +170,16 @@ For reusable AI masks: create a selection, call `export_mask(path="selection.png
 - `get_comfyui_status` — Check ComfyUI connection (starts it by default; `start_if_needed=False` for a passive check)
 - `clear_vram` — Free GPU memory
 
-See [Glimmer Studio](STUDIO.md) for the local 3D workflow, recovery tools and regression tests.
+### Pixal3D, Glimmer Studio and H3 video (`pixal3d_server.py`)
+
+The second server in this repo (`pixal3d`) is stdio-only and local-first:
+
+- **Image to 3D** — `image_to_3d` turns one local image into a textured GLB (draft: 1024 shape / 2K textures; high: 1536 shape / 4K textures), optionally saving a packed Blender project and a verified checkpoint revision. `pixal3d_status` / `gpu_status_local` check readiness without starting a GPU job.
+- **Asset revisions** — `asset_revision` (checkpoint / restore / accept / history), `inspect_asset`, `review_asset` (six views, PBR/CPU-Cycles reviews, turntables), `prepare_asset` (PBR, retopology, reduce, UV unwrap), `asset_library`, `rig_character` and `assemble_scene`. `live_import_code` prepares safe `bpy` code for the separate Blender MCP.
+- **H3 video** — `generate_video` (text / first-frame / reference modes, draft and final, optional native audio and local LoRAs), `video_batch`, `storyboard_video`, `blender_to_video`, plus `video_status`, `video_job`, `review_video` and `recover_job`. Jobs require a verified GPU pause, are journaled so a disconnect never causes a second submission, and OOM retries need explicit consent.
+- **Glimmer Studio** — the local workflow tying Pixal3D, Photoshop, Blender and (optionally, only when permitted) an Opus advisor together: checkpoints, reviews, a loopback dashboard (`Glimmer-Studio.cmd`) and one-use generation approvals. Personal project data lives under `CREATIVE_ROOT` (default `%USERPROFILE%\Documents\Glimmer Studio`) and is kept private.
+
+Start with [STUDIO.md](STUDIO.md) for the 3D workflow, [VIDEO.md](VIDEO.md) for H3 video, and [H3-OPERATIONS.md](H3-OPERATIONS.md) for LoRAs, GPU admission and rollback. Finished H3 clips can also be indexed as hard links by month under `GLIMMER_VIDEO_DIR` (see VIDEO.md).
 
 ### GPU handoff with a local LLM
 
@@ -240,10 +258,25 @@ Add to your MCP client configuration (e.g., Claude Desktop `claude_desktop_confi
         "COMFYUI_IDLE_TIMEOUT": "120",
         "VRAM_PRESSURE_THRESHOLD_MB": "8192"
       }
+    },
+    "pixal3d": {
+      "command": "python",
+      "args": ["-B", "-u", "<path-to-server>/pixal3d_server.py"],
+      "env": {
+        "COMFYUI_URL": "http://127.0.0.1:8188",
+        "COMFYUI_PYTHON": "<path-to-comfyui>/python_embeded/python.exe",
+        "COMFYUI_MAIN": "<path-to-comfyui>/ComfyUI/main.py",
+        "COMFYUI_AUTO_KILL": "1",
+        "LLM_HANDOFF": "1",
+        "PIXAL3D_BLENDER": "blender.exe",
+        "CREATIVE_ROOT": "<path-to-private-Glimmer-Studio-folder>"
+      }
     }
   }
 }
 ```
+
+The `pixal3d` entry shares the same `COMFYUI_*` values as `photoshop` (both servers manage the same ComfyUI process and must not start a second one). It is stdio-only: Open WebUI uses the `photoshop` server above. Set `PIXAL3D_BLENDER` to a Blender executable path if `blender.exe` is not on `PATH`; offline revision work needs Blender, while `image_to_3d` alone does not.
 
 > **Local artifacts (gitignored):** `.env`, `mcp_http.log`, `unittest_run.txt`, `batch_output/` and `verification/` hold machine-specific paths and runtime outputs (e.g. `.env` points at this machine's ComfyUI install and carries the tailnet `MCP_HTTP_ALLOWED_HOSTS` values; verification status JSONs contain local file paths). They are excluded by `.gitignore` — never commit or share them.
 
@@ -303,6 +336,9 @@ See [`.env_example`](.env_example) for a complete reference. Key variables:
 | `MAX_UNDO_STEPS` | `20` | Maximum undo history entries |
 | `MAX_UNDO_MEMORY_MB` | `1024` | Uncompressed undo history kept per document; older steps beyond it are compressed, not dropped |
 | `LOG_LEVEL` | `WARNING` | Logging verbosity (`DEBUG`, `INFO`, `WARNING`, `ERROR`) |
+| `PIXAL3D_BLENDER` | `blender.exe` | Blender executable used by the `pixal3d` server for offline revision/review work |
+| `CREATIVE_ROOT` | `%USERPROFILE%\Documents\Glimmer Studio` | Private folder for Glimmer Studio project data (revisions, jobs, dashboard state). Set it to the same absolute folder in every shell that launches the `pixal3d` server or the dashboard. Keep it private. |
+| `GLIMMER_VIDEO_DIR` | *(empty)* | When set, finished H3 MP4s are also hard-linked into a `YYYY-MM` library under this folder (same NTFS volume as ComfyUI output). Deleting a library entry leaves the original; editing one in place edits the original. Unset disables indexing. |
 
 ## Architecture
 
@@ -318,11 +354,18 @@ mcp-photoshop-server/
 ├── project.py          # Atomic layered-project save/load (versioned ZIP, JSON and PNG)
 ├── jobs.py             # Process-owned background generation, progress and graceful cancellation
 ├── gpu_handoff.py      # Pauses the local LLM container during generation; includes the restart watchdog
+├── pixal3d_server.py   # Second MCP server (`pixal3d`): Pixal3D image-to-3D, asset revisions/reviews, H3 video; reuses comfy_client + gpu_handoff
+├── studio*.py, asset_*.py, blender_*.py, finishing.py, assembly.py, review.py, critique.py, sources.py
+│                       # Glimmer Studio: revisions, catalog, PBR/retopology, rigging, scene assembly, review loops
+├── video_*.py          # H3 video: generate_video / batch / storyboard / Blender shots, GPU admission, job journal, LoRA checks, Gemma review
+├── workflows/          # ComfyUI UI + API graphs, incl. pixal3d_image_to_model and pixal3d_multiview
 ├── requirements.txt    # Python dependencies
 ├── masters/            # Fallback master folder: blank example templates of the five expected files (the active directory comes from MASTER_PROMPT_DIR in .env)
 ├── run_openwebui.bat   # Streamable-HTTP launcher for Open WebUI (sets MCP_TRANSPORT=streamable-http)
+├── Glimmer-Studio.cmd  # Loopback dashboard launcher for the `pixal3d` server
+├── STUDIO.md, VIDEO.md, H3-OPERATIONS.md  # Glimmer Studio, H3 video and operations guides
 ├── MEMORY.md           # Project memory bank
-├── tests/              # Regression suite (251 tests)
+├── tests/              # Regression suite (unittest; run via run_tests.bat)
 ├── .env_example        # Environment variable template
 ├── .gitignore          # Git ignore rules
 └── README.md
@@ -406,8 +449,8 @@ mcp-photoshop-server/
 - [x] Multi-session support — all canvas tools accept `session_id`; `list_sessions`/`close_session` manage multiple open documents (2026-09-18)
 - [x] Batch processing — `batch_generate` queues a whole job list on one WebSocket connection, awaits completion, and exports all results (live-verified 2026-09-18)
 - [x] Legacy ControlNet/Redux workflow repair — Flux2 pixel-dim latents, `ControlNetApply.conditioning`, `CLIPVisionLoader` + `crop`/`strength_type`, plus live capability pre-checks in `get_editing_capabilities` (2026-09-18)
-- [ ] Music and sound generation additions
-- [ ] Image to 3D model via (Trellis 2)
-- [ ] Potentially add MiniMax H3 video generations for systems with high Vram resource
+- [x] Image to 3D — delivered via the `pixal3d` server's `image_to_3d` (Pixal3D, Dec 2026; see [STUDIO.md](STUDIO.md)). A Trellis 2 backend remains a possible alternative.
+- [x] MiniMax H3 video generations — delivered via the `pixal3d` server's `generate_video` / `video_batch` / `storyboard_video` / `blender_to_video` (Dec 2026; see [VIDEO.md](VIDEO.md) and [H3-OPERATIONS.md](H3-OPERATIONS.md))
+- [ ] Music and sound generation additions (H3 video can already produce native sound effects/dialogue when `audio=true`)
 - [ ] Additional ComfyUI custom nodes integration (beyond ControlNet/Redux/SAM3 — e.g. new node packs)
  

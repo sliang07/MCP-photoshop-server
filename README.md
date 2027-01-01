@@ -236,9 +236,12 @@ With `LLM_HANDOFF=0`, the server never touches the container, and an LLM must as
   **MiniMax H3 (experimental stills, `minimax_h3`; video uses the same FL2VA/REF2VA weights):**
   - `minimax_h3_fl2va_pruned_int8_convrot.safetensors` (diffusion_models) — text generation / first-frame video
   - `minimax_h3_ref2va_pruned_int8_convrot.safetensors` (diffusion_models) — reference editing / reference video
-  - `qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors` or `qwen3vl_32b_minimax_h3_int8_convrot.safetensors` (text_encoders)
+  - `qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors` (text_encoders) — required for video. Stills also accept `qwen3vl_32b_minimax_h3_int8_convrot.safetensors`
   - `minimax_h3_video_vae_fp16.safetensors` (vae)
-  - Video additionally needs `ffmpeg` on `PATH` and `LLM_HANDOFF=1` (see [Pixal3D, Glimmer Studio and H3 video](#pixal3d-glimmer-studio-and-h3-video-pixal3d_serverpy)). Optional H3 video LoRAs go in ComfyUI's `models/loras`; `video_status` lists the compatible ones.
+  - `minimax_h3_fl2v_lightx2v_turbo_4step_v0.1_comfy.safetensors` (loras) — video only, added automatically to text and first-frame drafts (4 steps). Reference drafts and final clips do not use it
+  - `minimax_h3_audio_vae_fp32.safetensors` (vae) — video only, for clips with sound (`audio=true`)
+  - `minimax_prompt.txt` in `MASTER_PROMPT_DIR` — video prompt guide, not included in this repo. `write_with_glimmer` needs it for video prompts; rendering works without it
+  - Video additionally needs `ffmpeg`, `ffprobe` and `nvidia-smi` on `PATH`, and `LLM_HANDOFF=1` (see [Pixal3D, Glimmer Studio and H3 video](#pixal3d-glimmer-studio-and-h3-video-pixal3d_serverpy)). Optional H3 video LoRAs go in ComfyUI's `models/loras`; `video_status` lists the compatible ones.
 
   **Pixal3D (`pixal3d` server; `pixal3d_status` reports any missing file):**
   - `pixal3d_int8_convrot.safetensors` (diffusion_models)
@@ -246,6 +249,10 @@ With `LLM_HANDOFF=0`, the server never touches the container, and an LLM must as
   - `dino_v3_L_naf_fp32.safetensors` (clip_vision)
   - `moge_2_vitl_normal_fp16.safetensors` (geometry_estimation)
   - `birefnet.safetensors` (background_removal)
+
+  **Blender (`PIXAL3D_BLENDER`):** used for `.blend` projects, asset reviews, revisions and camera shots. Tested with Blender 5.3.1. `image_to_3d` alone does not need it.
+
+  **Optional ComfyUI add-ons:** Pixal3D and H3 video use ComfyUI's built-in nodes (tested with ComfyUI 0.41.0). If ComfyUI-KJNodes is installed, H3 video also uses its SageAttention patch. `checks/install_video_gate.py` installs `glimmer_studio_gate`, which blocks H3 video jobs sent outside the managed tools.
 
   `get_editing_capabilities` / `pixal3d_status` also accept several fallback weight names for Krea 2, Qwen 2.1 and Anima (e.g. `bf16` / `nvfp4` variants in `editing.model_profiles`); the names above are the ones this install uses.
 

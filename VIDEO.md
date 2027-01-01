@@ -70,6 +70,8 @@ For an optional second creative pass, say this before rendering.
 
 The original video guide includes a standalone interview. Glimmer uses it for prompt craft and reference labels. The MCP currently supports one 2–15 second reference video and up to nine pictures. There is no arbitrary source-video editor or last-frame-only mode. Do not invent missing assets. For complex shots test a short draft first.
 
+`write_with_glimmer` writes with the running Glimmer and picks the reasoning effort from the task: `low` for short scenes, characters, dialogue, image prompts and video prompts, `high` for short mysteries, and `xhigh` for whole stories, continuations, plans and checks. Pass `effort` to override it. Set `LLM_API_KEY_FILE` in `.env` if the shared server needs a key. It only ever connects to 127.0.0.1.
+
 ## Recovery and removal
 
 If a tool disconnects, check the job key and the ComfyUI queue before any new generation. When recovering a uniquely saved MP4 the server checks dimensions, frame count, frame rate and audio. For jobs already marked complete it verifies the saved hash. If a batch or storyboard is paused, resume by its existing key. For an uncertain submission keep the logs and clip directory intact.

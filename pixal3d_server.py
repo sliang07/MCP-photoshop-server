@@ -12,6 +12,7 @@ import assembly
 import video_h3
 import video_blender
 import sources
+import creative_glimmer
 import shutil
 from prompt_rules import master_health
 import base64
@@ -77,7 +78,9 @@ app = FastMCP(
                  "Look at the returned preview and any warning before you report the file paths. "
                  "Do not resubmit while generation runs. "
                  "If claude-local reports insufficient GPU memory, use the normal Glimmer "
-                 "server on port 11434 before starting a new claude-local session.",
+                 "server on port 11434 before starting a new claude-local session. "
+                 "On local Glimmer, call write_with_glimmer for every story, scene, dialogue, image prompt and video prompt, "
+                 "which picks the reasoning effort for each task.",
     lifespan=lifespan,
 )
 
@@ -500,6 +503,7 @@ critique.register(app, run_blender)
 joblog.register(app, comfy, OUTPUT, read_result, preview_model, rotate_glb, save_project)
 concept_to_draft = sources.register(app, comfy, handoff, image_to_3d, run_blender)
 studio_requests.register(app, image_to_3d, concept_to_draft)
+creative_glimmer.register(app)
 
 
 if __name__ == "__main__":

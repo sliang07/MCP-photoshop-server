@@ -42,6 +42,7 @@ async def main(config, revision):
             "review_video",
             "blender_to_video",
             "draft_with_gemma",
+            "write_with_glimmer",
         }
         assert required.issubset(names), sorted(required.difference(names))
 

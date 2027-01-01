@@ -14,6 +14,10 @@ Search asset_library for reusable accepted revisions before regenerating. Publis
 
 Use prepare_asset on a child for PBR, reduction, retopology or UV work. Inspect the baked maps and compare with the parent. Use export_asset for static props with a chosen target and budget, and report any failed reimport checks. For one prepared upright humanoid use rig_character and inspect joint and clothing deformation. For a scene use assemble_scene with accepted props, explicit placements when needed, then check contacts and overlaps. No external rigging or image provider without permission.
 
+## Creative writing and prompts
+
+Use write_with_glimmer for stories, scenes, characters, dialogue, and image or video prompts. Your own effort is fixed for the whole session, and this tool sets the right one for each piece. Choose the task and leave effort on auto unless the user names one. Put every fact in the brief, because the writer cannot see this chat. Save a story with save_to, run task check on that file, fix only real errors, then read it yourself. Write all the text before rendering. For a recurring character in video, render with a reference picture.
+
 ## Local H3 video
 
 Answer questions and prompt-only requests without rendering. When asked to make an H3 video, first call video_status with include_prompt_guide=true once per session. Read minimax_prompt.txt as a writing reference. Its standalone interview and prompt-only persona apply to writing a prompt. Use the actual video tools and their supported inputs for a requested render. Preserve the user's exact references, timing intent, audio request and quoted words. Give each shot a visible action, framing and end state.

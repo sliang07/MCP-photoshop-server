@@ -2,7 +2,7 @@
 
 > Last updated: 2026-12-29
 > Current generation/editing behavior: `generate_image` defaults to Krea 2 Turbo (`krea2`, 8 steps, `er_sde`/simple, CFG 1.0 distilled) — generation only. `edit_image` defaults to Qwen Image 2.1 (`qwen21`, user-requested 30 steps, CFG 3, Euler/simple); `outpaint` accepts `qwen21` only. `qwen` and `qwen2511` are retired; the FLUX.2 Dev (`flux2`) backend is removed. Earlier FLUX.2/Klein sampling values below are historical.
-> Second server: `pixal3d_server.py` (26 tools) adds Pixal3D image-to-3D, verified asset revisions/reviews and local MiniMax H3 video. Video requires `LLM_HANDOFF=1` and a managed GPU lease (29,000 MiB free). Primary client is Claude Code; Cline and Open WebUI are still supported.
+> Second server: `pixal3d_server.py` (28 tools) adds Pixal3D image-to-3D, verified asset revisions/reviews and local MiniMax H3 video. Video requires `LLM_HANDOFF=1` and a managed GPU lease (29,000 MiB free). Primary client is Claude Code; Cline and Open WebUI are still supported.
 > Location: project root of this repository (mcp-photoshop-server)
 
 ## 2026-12-29 README audit against code, MEMORY and GPU handoff; remove dead VRAM helper

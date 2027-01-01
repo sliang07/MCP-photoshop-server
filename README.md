@@ -9,7 +9,7 @@ This repository ships **two MCP servers** that share one ComfyUI install, one GP
 | Entry point | Server name | What it does |
 |---|---|---|
 | `server.py` | `photoshop` | Canvas/layer editor, AI generation and instruction editing (Krea 2, Qwen Image 2.1, Anima, MiniMax H3 stills). 50 tools. |
-| `pixal3d_server.py` | `pixal3d` | Pixal3D image-to-3D, verified asset revisions/reviews, Glimmer Studio, and local MiniMax H3 **video** (`generate_video`, batches, storyboards, Blender camera shots). 26 tools. |
+| `pixal3d_server.py` | `pixal3d` | Pixal3D image-to-3D, verified asset revisions/reviews, Glimmer Studio, and local MiniMax H3 **video** (`generate_video`, batches, storyboards, Blender camera shots). 28 tools. |
 
 Register both in your MCP client (see [Configure MCP Client](#configure-mcp-client)). The `pixal3d` server reuses the `photoshop` server's ComfyUI and GPU code — it does not need a separate ComfyUI. Export a Photoshop canvas with `export` first, then pass the PNG to `image_to_3d`.
 
@@ -176,6 +176,7 @@ The second server in this repo (`pixal3d`) is stdio-only and local-first:
 - **Asset revisions & finishing (9 tools)** — `asset_revision` (checkpoint / restore / accept / history), `inspect_asset`, `review_asset` (six views, PBR/CPU-Cycles reviews, turntables), `prepare_asset` (PBR, retopology, reduce, UV unwrap), `export_asset` (godot/web/desktop GLB presets, optional LODs and box proxy), `rig_character` (local biped starting rig), `assemble_scene` (packed scene from accepted props), `asset_library` and `creative_memory` (explicit preferences kept separate from verified techniques/failures).
 - **H3 video (7 tools)** — `generate_video` (text / first-frame / reference modes, draft and final, optional native audio and local LoRAs), `video_batch`, `storyboard_video`, `blender_to_video`, plus `video_status`, `video_job` and `draft_with_gemma` (on-request local Gemma 4 prose/shot-prompt drafts). Video submissions require `LLM_HANDOFF=1` and a managed GPU lease: at least 29,000 MiB free, a verified pause, and a re-check before anything is submitted. Jobs are journaled so a disconnect never causes a second submission, and OOM retries need explicit consent.
 - **Recovery, sources & approvals (5 tools)** — `recover_job` (reconcile image/video jobs without resubmitting), `orbit_references` (fixed-scale front/left/back/right references from a verified revision), `select_sources` (rank candidate images), and `studio_approval` (stage exact generation arguments for one-use dashboard approval before expensive `image_to_3d` / `concept_to_draft` runs). `review_loop` coordinates local vs. advisor review of a revision.
+- **Creative writing (1 tool)** — `write_with_glimmer` sends stories, scenes, and image or video prompts to the running local Glimmer as a separate request, with the reasoning effort chosen per task (see [VIDEO.md](VIDEO.md)).
 - **Glimmer Studio** — the local workflow tying Pixal3D, Photoshop, Blender and (optionally, only when permitted) an Opus advisor together: checkpoints, reviews, a loopback dashboard (`Glimmer-Studio.cmd`) and one-use generation approvals. Personal project data lives under `CREATIVE_ROOT` (default `%USERPROFILE%\Documents\Glimmer Studio`) and is kept private.
 
 **Works in tandem with [mcp-for-blender](https://github.com/ahujasid/mcp-for-blender)** (run via `uvx mcp-for-blender`, e.g. `mcp-for-blender@2.7.0`, with its Blender add-on connected): `pixal3d` generates and checkpoints the GLB, then `live_import_code` prepares safe `bpy` code that you pass unchanged to the Blender MCP's `execute_blender_code` to import it into the live scene — the open Blender scene is never touched by `pixal3d` itself. `blender_to_video` can also render a trusted `.blend` camera shot on a separate factory-startup Blender and feed it to H3 as a video input. `pixal3d` needs Blender only for this offline import/review work; `image_to_3d` alone does not.
@@ -343,6 +344,7 @@ See [`.env_example`](.env_example) for a complete reference. Key variables:
 | `LLM_HANDOFF_BUSY_WAIT` | `120` | Foreground: seconds to wait for other LLM requests before giving up. Background jobs use a fixed 1800s busy-wait instead |
 | `LLM_HANDOFF_LOCK_WAIT` | `1800` | Seconds to wait for another MCP session that is generating |
 | `LLM_HANDOFF_READY_TIMEOUT` | `420` | Seconds to wait for the restarted LLM to answer |
+| `LLM_API_KEY_FILE` | unset | Text file holding the local LLM server key, used by `write_with_glimmer` |
 | `COMFYUI_START_TIMEOUT` | `180` | Seconds to wait for ComfyUI to start |
 | `WEBSOCKET_TIMEOUT` | `600` | Seconds to wait for workflow completion (fallback when a tool does not set its own timeout, e.g. Anima generation) |
 | `MAX_UNDO_STEPS` | `20` | Maximum undo history entries |
